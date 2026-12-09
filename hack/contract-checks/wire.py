@@ -123,6 +123,7 @@ READ_FIELDS = ["name", "repo", "owner", "ref", "commit"]
 WRITE_FIELDS = ["name", "type", "repo", "commit"]
 PRODUCES_FIELDS = ["name", "type", "repo"]
 RESULT_FIELDS = ["version", "status", "values", "reads", "writes"]
+MLFLOW_RUN_ID_MAX = 128    # the optional last field of an ok result: the step's MLflow run id
 SKIPPED_FIELDS = ["version", "status", "reason"]
 SKIP_REASON_MAX = 300      # characters of the reason a step gives when it ends as skipped
 CONTEXT_FIELDS = ["version", "run", "app", "project", "step", "kind", "experiment", "instance", "params", "ledger", "produces",
@@ -221,8 +222,12 @@ def shape_of_result(v):
         ok = list(v) == SKIPPED_FIELDS and v["version"] == 1 and isinstance(v["reason"], str) \
             and 0 < len(v["reason"]) <= SKIP_REASON_MAX
         return "" if ok else "a skipped result is {version: 1, status: skipped, reason: 1 to %d characters}" % SKIP_REASON_MAX
-    if not isinstance(v, dict) or list(v) != RESULT_FIELDS or type(v["version"]) is not int or v["version"] != 1 or v["status"] != "ok":
-        return "a result is {version: 1, status: ok, values, reads, writes} or the sentinel"
+    has_run = isinstance(v, dict) and "mlflow_run_id" in v
+    if not isinstance(v, dict) or list(v) != RESULT_FIELDS + (["mlflow_run_id"] if has_run else []) \
+            or type(v["version"]) is not int or v["version"] != 1 or v["status"] != "ok":
+        return "a result is {version: 1, status: ok, values, reads, writes[, mlflow_run_id]} or the sentinel"
+    if has_run and not (isinstance(v["mlflow_run_id"], str) and 0 < len(v["mlflow_run_id"]) <= MLFLOW_RUN_ID_MAX):
+        return "mlflow_run_id must be a string of 1 to %d characters" % MLFLOW_RUN_ID_MAX
     if not isinstance(v["values"], dict) or any(k.startswith("kaos-") for k in v["values"]):
         return "values must be an object without kaos- keys"
     bad = [shape_of_read(r) for r in v["reads"]] + [shape_of_write(x) for x in v["writes"]]

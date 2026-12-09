@@ -599,6 +599,10 @@ BAD_RESULTS = [
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"writes":[]}', "appears twice"),
     (b'{"version":1,"status":"ok","values":{},"reads":[{"name":"raw","name":"raw"}],"writes":[]}', "appears twice"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"extra":1}', "unknown field `extra`"),
+    (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":""}', "`mlflow_run_id` that is not a string"),
+    (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":7}', "`mlflow_run_id` that is not a string"),
+    (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":"' + b"a" * 129 + b'"}', "1 to 128 characters"),
+    (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":"r","other":1}', "unknown field `other`"),
     (b'{"version":1,"status":"skipped"}', "skipped result has only version, status and a reason of 1 to 300"),
     (b'{"version":1,"status":"skipped","reason":""}', "skipped result has only"),
     (b'{"version":1,"status":"skipped","reason":' + b'"' + b"x" * 301 + b'"}', "skipped result has only"),
@@ -637,13 +641,26 @@ def test_a_well_formed_result_with_every_optional_field_and_any_field_order_is_a
     assert json.loads(text) == scrambled and list(json.loads(text)) == ["version", "status", "values", "reads", "writes"]
 
 
+def test_a_result_with_the_mlflow_run_id_kaos_lib_writes_is_accepted_and_kept_last():
+    raw = json.dumps({"mlflow_run_id": "0123abcd" * 4, "writes": [dict(OK_WRITE)], "reads": [dict(OK_READ)],
+                      "values": {"loss": 0.5}, "status": "ok", "version": 1}).encode()
+    got = json.loads(result.check(raw))
+    assert got["mlflow_run_id"] == "0123abcd" * 4
+    assert list(got) == ["version", "status", "values", "reads", "writes", "mlflow_run_id"]
+
+
+def test_a_result_without_an_mlflow_run_id_is_unchanged():
+    assert "mlflow_run_id" not in json.loads(result.check(_result_file()))
+
+
 def test_the_runners_check_and_the_reference_checker_agree_on_the_shape_of_every_case():
     """wire.py's shape_of_result is the fixtures' checker: the runner accepts exactly what it accepts, for every
     case that the reference can read (finite numbers, no key twice, the fields in the contract's order; the runner
     is lenient about the order only, by design: rule 6)."""
     ref = reference_wire()
     cases = [raw for raw, _ in BAD_RESULTS] + [_result_file(), helpers.fixture("result-ok.json").encode(),
-                                                helpers.fixture("result-model.json").encode()]
+                                                helpers.fixture("result-model.json").encode(),
+                                                helpers.fixture("result-mlflow.json").encode()]
     compared = 0
     for raw in cases:
         if b"E400" in raw or b"e999" in raw:
@@ -652,7 +669,7 @@ def test_the_runners_check_and_the_reference_checker_agree_on_the_shape_of_every
             value = json.loads(raw.decode(), parse_constant=lambda c: 1 / 0, object_pairs_hook=lambda pairs: dict(pairs) if len(dict(pairs)) == len(pairs) else 1 / 0)
         except (ValueError, ZeroDivisionError):
             continue
-        if not isinstance(value, dict) or list(value) != ref.RESULT_FIELDS:
+        if not isinstance(value, dict) or list(value) not in (ref.RESULT_FIELDS, ref.RESULT_FIELDS + ["mlflow_run_id"]):
             continue
         try:
             result.check(raw)

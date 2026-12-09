@@ -324,6 +324,8 @@ engine reads it as the step's one output, `kaos-result`. It holds one JSON objec
 
 `values`, `reads` and `writes` are always present in an `ok` result, empty when there is nothing in them.
 
+An `ok` result may have one more field, last: `mlflow_run_id` (string, 1 to 128 characters), the id of the step's MLflow run (the active run, else the last one it ended). kaos-lib writes it only when the step logged to MLflow; without a run the key is not there. It is the only field a result may have beyond the table, and it counts toward the 8 KiB like every other field.
+
 **The sentinel** is exactly `{"version":1,"status":"absent"}`: 31 bytes, which cost 37. A step never writes
 it. It stands for the result of a step that did not run: it was skipped by its `when`, or it was not
 reached. A step that ends well always has a result, because kaos-lib exits with code 1 when a step ends
@@ -337,7 +339,7 @@ A step that fails hands back nothing: the steps that need it do not run.
 **Who checks a result.** In the cluster nothing between two steps does: kaos-lib writes it, and the `start()`
 of each step that needs it checks the shape of the entry and fails naming the upstream step. On HPC the
 runner checks it before it is handed back (section 8): the whole shape, not the top level. `version` is the
-integer 1, `values` is an object, every entry of `reads` and `writes` has the fields and types of section 5, every
+integer 1, `values` is an object, `mlflow_run_id`, when present, is a non-empty string, every entry of `reads` and `writes` has the fields and types of section 5, every
 number is finite, no object holds a key twice, and a field the contract does not give is refused. A result that
 fails any of this fails the job and the message names what is wrong. A skipped result (`status` `skipped`) is checked as
 its own shape: `version`, `status` and a `reason` of 1 to 300 characters, and no other field.

@@ -82,6 +82,8 @@ def cost(wire_text):
 
 
 RESULT_FIELDS = ('version', 'status', 'values', 'reads', 'writes')        # docs/step-contract.md, section 4
+OPTIONAL_RESULT_FIELDS = ('mlflow_run_id',)    # section 4: only when the step logged to MLflow (kaos-lib, PRD kaos#2649 F-48)
+MLFLOW_RUN_ID_MAX = 128
 SKIPPED_FIELDS = ('version', 'status', 'reason')   # section 4, a skipped result: kaos_lib.step.skip(reason)
 SKIP_REASON_MAX = 300
 READ_FIELDS = ('name', 'repo', 'owner', 'ref', 'commit', 'line')           # section 5, a read
@@ -178,9 +180,14 @@ def check(raw):
     for field, kind, word in (('values', dict, 'an object'), ('reads', list, 'a list'), ('writes', list, 'a list')):
         if not isinstance(value.get(field), kind):
             raise InvalidResult('the step\'s result has no `%s` that is %s' % (field, word))
-    unknown = [k for k in value if k not in RESULT_FIELDS]
+    unknown = [k for k in value if k not in RESULT_FIELDS and k not in OPTIONAL_RESULT_FIELDS]
     if unknown:
-        raise InvalidResult('the step\'s result has the unknown field `%s`; a result has %s' % (unknown[0], ', '.join(RESULT_FIELDS)))
+        raise InvalidResult('the step\'s result has the unknown field `%s`; a result has %s (and optionally %s)'
+                            % (unknown[0], ', '.join(RESULT_FIELDS), ', '.join(OPTIONAL_RESULT_FIELDS)))
+    run_id = value.get('mlflow_run_id')
+    if 'mlflow_run_id' in value and not (isinstance(run_id, str) and 0 < len(run_id) <= MLFLOW_RUN_ID_MAX):
+        raise InvalidResult('the step\'s result has an `mlflow_run_id` that is not a string of 1 to %d characters'
+                            % MLFLOW_RUN_ID_MAX)
     reserved = [k for k in value['values'] if k.startswith('kaos-')]
     if reserved:
         raise InvalidResult('the step\'s result has the value `%s`; a name may not start with kaos-' % reserved[0])
@@ -190,7 +197,7 @@ def check(raw):
             if why:
                 raise InvalidResult('the step\'s result: %s[%d] (a ledger %s) %s' % (field, i, table, why))
     # Wire form, rule 6: the fields in the order the contract's tables give them, whatever order the step wrote.
-    value = _ordered(value, RESULT_FIELDS)
+    value = _ordered(value, RESULT_FIELDS + OPTIONAL_RESULT_FIELDS)
     value['reads'] = [_ordered(e, READ_FIELDS) for e in value['reads']]
     value['writes'] = [_ordered(e, WRITE_FIELDS) for e in value['writes']]
     text = wire(value)
