@@ -324,6 +324,8 @@ engine reads it as the step's one output, `kaos-result`. It holds one JSON objec
 
 `values`, `reads` and `writes` are always present in an `ok` result, empty when there is nothing in them.
 
+An `ok` result may have one more field, last: `mlflow_run_id` (string, 1 to 128 characters), the id of the step's MLflow run (the active run, else the last one it ended). kaos-lib writes it only when the step logged to MLflow; without a run the key is not there. It is the only field a result may have beyond the table, and it counts toward the 8 KiB like every other field.
+
 **The sentinel** is exactly `{"version":1,"status":"absent"}`: 31 bytes, which cost 37. A step never writes
 it. It stands for the result of a step that did not run: it was skipped by its `when`, or it was not
 reached. A step that ends well always has a result, because kaos-lib exits with code 1 when a step ends
@@ -337,7 +339,7 @@ A step that fails hands back nothing: the steps that need it do not run.
 **Who checks a result.** In the cluster nothing between two steps does: kaos-lib writes it, and the `start()`
 of each step that needs it checks the shape of the entry and fails naming the upstream step. On HPC the
 runner checks it before it is handed back (section 8): the whole shape, not the top level. `version` is the
-integer 1, `values` is an object, every entry of `reads` and `writes` has the fields and types of section 5, every
+integer 1, `values` is an object, `mlflow_run_id`, when present, is a non-empty string, every entry of `reads` and `writes` has the fields and types of section 5, every
 number is finite, no object holds a key twice, and a field the contract does not give is refused. A result that
 fails any of this fails the job and the message names what is wrong. A skipped result (`status` `skipped`) is checked as
 its own shape: `version`, `status` and a `reason` of 1 to 300 characters, and no other field.
@@ -374,6 +376,19 @@ A write, with its fields in this order:
 | `commit` | string | The commit that holds it: 64 hex characters. |
 | `line` | string, optional | Reserved, as above. |
 | `path` | string, optional | Where the model or artifact lives when it comes from an earlier run: `<name>/<experiment>/<run>/` of that run, with a final `/`. Only the platform writes it, in the result it hands on for a step this run does not run again (section 13); a step never does. Absent means `<name>/<experiment>/<run>/` of the run that reads it. Datasets need none: they are read by commit. kaos-lib reads a model or an artifact from `path` when it is there; a kaos-lib that does not know the field looks under this run's folder and fails the step, naming the missing files. |
+
+**Models of MLflow.** A step that logs, registers or loads a model through MLflow also has an entry for it, written by
+kaos-lib (PRD 2777 AC-26). These are the only entries with `repo` `mlflow`, and they are not datasets; the shapes are exactly these:
+
+| What the step did | Entry | `name` | `type` | `commit` |
+|---|---|---|---|---|
+| logged a model | in `writes` | the model URI MLflow returned: `models:/m-<id>` (or `runs:/...`) | `model` | the id of the MLflow run, else of the model |
+| registered a model | in `writes` | `models:/<name>/<version>` | `model` | the version |
+| loaded a registered model | in `reads` | the `models:/` URI it asked for; `ref` is the same URI, `owner` is `null` | | the version, the last part of the URI, or the whole URI for an alias |
+
+For these `repo` is `mlflow`, `name` and `commit` are non-empty text of at most 1024 characters without control characters (a registered model's name may hold spaces), and the
+rules above (a name of lowercase letters, a 64-hex commit, `dataset-` and `outputs-` repositories) do not apply. An entry with `repo` `mlflow` of
+any other shape is refused.
 
 **The run's ledger.** Compose writes one output, `kaos-ledger`: a ledger with no writes and one read for
 each declared input name, in the pipeline's order of steps and then the order of declaration. Two input
