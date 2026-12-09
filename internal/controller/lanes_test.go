@@ -343,5 +343,55 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 			Expect(got.Status.Placement.Source).To(Equal(hpcv1alpha1.PlacementDeclared), "three TIMEOUTs are no samples")
 			Expect(got.Status.Placement.Samples).To(BeZero())
 		})
+		It("should_not_refuse_a_chosen_lane_at_a_later_attempt_but_run_it_under_Auto_and_say_so_D84", func() {
+			ns := project(user+"-r14", user)
+			j := reconcileOnce(chosen(ns, 30, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(j.Status.Placement.QOS).To(Equal("test"))
+			code := hpcv1alpha1.ExitCodeContinue
+			start, end := metav1.NewTime(time.Now().Add(-10*time.Minute)), metav1.NewTime(time.Now())
+			report(j, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "FAILED", ExitCode: &code, StartTime: &start,
+				EndTime: &end, Terminal: true, CheckpointRef: "lakefs://outputs-app/ckpt-1"})
+			Expect(reconcileOnce(j).Status.Reason).To(Equal(hpcv1alpha1.ReasonContinuing))
+			// The site now lets test run 10 minutes only: the continuation (20 min left) no longer fits it.
+			site := &hpcv1alpha1.HPCSite{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: user + "-r14-ml", Name: "meluxina"}, site)).To(Succeed())
+			site.Spec.Profile.QOS[1].MaxWallTimeMinutes = 10
+			Expect(k8sClient.Update(ctx, site)).To(Succeed())
+			got := reconcileOnce(j)
+			Expect(got.Status.Attempt).To(Equal(int32(2)))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted), "never refused after the first admission")
+			p := got.Status.Placement
+			Expect([]string{p.LaneAsked, p.QOS}).To(Equal([]string{"test", "dev"}))
+			Expect(p.LaneReason).To(ContainSubstring(`lane "test" allows at most 10 min`))
+		})
+
+		It("should_end_a_run_form_step_that_timed_out_without_retry_or_refusal_D84", func() {
+			ns := project(user+"-r15", user)
+			j := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			start, end := metav1.NewTime(time.Now().Add(-25*time.Minute)), metav1.NewTime(time.Now().Add(-5*time.Minute))
+			report(j, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "TIMEOUT", StartTime: &start, EndTime: &end,
+				Terminal: true, QOS: "test"})
+			got := reconcileOnce(j)
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseFailed))
+			Expect(got.Status.Reason).NotTo(Equal(hpcv1alpha1.ReasonLaneNotAllowed))
+			Expect(got.Status.Placement.Source).To(Equal(hpcv1alpha1.PlacementRunForm), "no retry placement")
+		})
+
+		It("should_refuse_a_lane_for_a_job_that_names_no_step_AC108", func() {
+			ns := project(user+"-r16", user)
+			seq++
+			j := &hpcv1alpha1.HPCArgoWorkflowJob{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("lane-%d", seq), Namespace: ns},
+				Spec: hpcv1alpha1.HPCArgoWorkflowJobSpec{App: "app", Context: `{"version":1}`, Class: "meluxina-gpu",
+					Image: "reg.example/lane/nostep:v1", WallTimeMinutes: 20, Command: []string{"python", "train.py"}, Lane: "test",
+					Env: []hpcv1alpha1.NameValue{{Name: "KAOS_LIB_SUPPORT", Value: "{}"}}},
+			}
+			withWorkflow(j)
+			Expect(k8sClient.Create(ctx, j)).To(Succeed())
+			got := reconcileOnce(j)
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseRefused))
+			Expect(got.Status.Reason).To(Equal(hpcv1alpha1.ReasonLaneNotAllowed))
+			Expect(got.Status.Message).To(ContainSubstring("only for a step of a pipeline"))
+		})
 	})
 })

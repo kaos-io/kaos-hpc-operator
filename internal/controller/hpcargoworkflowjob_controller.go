@@ -268,8 +268,9 @@ func (r *HPCArgoWorkflowJobReconciler) judge(ctx context.Context, job *hpcv1alph
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	// A lane the person chose is refused here when it can never serve the step (D-84), before any booking.
-	if why := r.laneRefusal(job, site, pl.TimeLimitMinutes); why != "" {
+	// A lane the person chose is refused here when it can never serve the step (D-84), before any booking. Only at the
+	// first admission: a later attempt (a retry, a continuation) that no longer fits runs under Auto and says so.
+	if why := r.laneRefusal(job, site, pl.TimeLimitMinutes); why != "" && job.Status.Attempt == 0 {
 		return ctrl.Result{}, r.setPhase(ctx, job, hpcv1alpha1.PhaseRefused, hpcv1alpha1.ReasonLaneNotAllowed, why, nil)
 	}
 	// Admission sees the placement just chosen, so a step verified resumable by earlier jobs of the

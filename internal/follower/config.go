@@ -102,6 +102,10 @@ func ConfigFromEnv(get func(string) string) (Config, error) {
 	default:
 		return c, fmt.Errorf("HPC_TIME_LIMIT_SOURCE must be empty or %q, got %q", hpcv1alpha1.TimeLimitRunForm, src)
 	}
+	// A limit from the run form is clamped to the cap, so the cap must be given: the controller does not know it.
+	if c.TimeLimitSource == hpcv1alpha1.TimeLimitRunForm && get("HPC_STEP_CAP_MINUTES") == "" {
+		return c, fmt.Errorf("HPC_STEP_CAP_MINUTES is required when HPC_TIME_LIMIT_SOURCE is %q", hpcv1alpha1.TimeLimitRunForm)
+	}
 	if lane := get("HPC_LANE"); lane != "" {
 		if !laneName.MatchString(lane) {
 			return c, fmt.Errorf("HPC_LANE must be auto or a lane name (letters, digits, - _ .), got %q", lane)

@@ -115,3 +115,73 @@ def test_should_keep_pipeline_code_free_of_time():
     with authoring.pipeline("t"):
         with pytest.raises(Exception, match="walltime= is gone"):
             authoring.step("one", kind="evaluate", walltime="2h")
+
+
+# ------------------------------------------------------------------ the expressions, evaluated
+
+_EVALUATOR = '''package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+
+	"github.com/expr-lang/expr"
+)
+
+func main() {
+	var in struct {
+		Expr   string            `json:"expr"`
+		Params map[string]string `json:"params"`
+	}
+	_ = json.NewDecoder(os.Stdin).Decode(&in)
+	env := map[string]any{"workflow": map[string]any{"parameters": in.Params}}
+	p, err := expr.Compile(in.Expr, expr.Env(env))
+	if err == nil {
+		var out any
+		if out, err = expr.Run(p, env); err == nil {
+			fmt.Print(out)
+			return
+		}
+	}
+	fmt.Print("ERR ", err)
+	os.Exit(1)
+}
+'''
+
+
+@pytest.fixture(scope="module")
+def evaluate(tmp_path_factory):
+    """Argo evaluates `{{= ... }}` with expr-lang. Build a one-file evaluator from the module cache (no network) and
+    run the rendered expression through it; skip where Go or the library is not at hand."""
+    import os
+    import shutil
+    import subprocess
+    if not shutil.which("go"):
+        pytest.skip("go is not installed")
+    work = tmp_path_factory.mktemp("exprt")
+    (work / "main.go").write_text(_EVALUATOR)
+    (work / "go.mod").write_text("module exprt\ngo 1.22\nrequire github.com/expr-lang/expr v1.18.1\n")
+    env = dict(os.environ, GOFLAGS="-mod=mod", GOPROXY="off", GOSUMDB="off")
+    built = subprocess.run(["go", "build", "-o", "exprt", "."], cwd=work, env=env, capture_output=True, text=True)
+    if built.returncode:
+        pytest.skip("expr-lang is not in the Go module cache: " + built.stderr[-200:])
+
+    def run(expression: str, **params) -> str:
+        assert expression.startswith("{{=") and expression.endswith("}}")
+        out = subprocess.run([str(work / "exprt")], cwd=work, capture_output=True, text=True,
+                             input=json.dumps({"expr": expression[3:-2].strip(), "params": params}))
+        assert out.returncode == 0, out.stdout
+        return out.stdout
+    return run
+
+
+@pytest.mark.parametrize("value,limit,source", [
+    ("", "90", ""),             # no value: the cap, as before, and no run-form source
+    ("20", "20", "run-form"), ("20m", "20", "run-form"), ("1h", "60", "run-form"),
+    ("2h", "90", "run-form"), ("9999", "90", "run-form"),    # never above the project's cap
+])
+def test_should_evaluate_the_time_limit_and_its_source(evaluate, value, limit, source):
+    params = {"train-walltime": value}
+    assert evaluate(walltime_expression("train", 90), **params) == limit
+    assert evaluate(walltime_source_expression("train"), **params) == source

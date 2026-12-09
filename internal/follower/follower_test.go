@@ -346,7 +346,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Errorf("idleTimeoutMinutes = %v", got)
 			}
 		}},
-		{"should_carry_the_lane_and_the_run_form_limit_to_the_job", with("HPC_LANE", "dev", "HPC_TIME_LIMIT_SOURCE", "run-form"), "", func(t *testing.T, c Config) {
+		{"should_carry_the_lane_and_the_run_form_limit_to_the_job", with("HPC_LANE", "dev", "HPC_TIME_LIMIT_SOURCE", "run-form", "HPC_STEP_CAP_MINUTES", "600"), "", func(t *testing.T, c Config) {
 			if j := c.Job(); j.Spec.Lane != "dev" || j.Spec.TimeLimitSource != "run-form" || j.Spec.WallTimeMinutes != 90 {
 				t.Errorf("lane %q, source %q, wall %d", j.Spec.Lane, j.Spec.TimeLimitSource, j.Spec.WallTimeMinutes)
 			}
@@ -366,6 +366,7 @@ func TestConfigFromEnv(t *testing.T) {
 				t.Errorf("wall = %d, want 90", c.WallTimeMinutes)
 			}
 		}},
+		{"should_require_the_project_cap_for_a_run_form_limit", with("HPC_TIME_LIMIT_SOURCE", "run-form"), "HPC_STEP_CAP_MINUTES", nil},
 		{"should_fail_on_a_bad_cap", with("HPC_STEP_CAP_MINUTES", "0"), "HPC_STEP_CAP_MINUTES", nil},
 		{"should_fail_on_a_bad_lane", with("HPC_LANE", "dev;rm"), "HPC_LANE", nil},
 		{"should_fail_on_an_unknown_limit_source", with("HPC_TIME_LIMIT_SOURCE", "declared"), "HPC_TIME_LIMIT_SOURCE", nil},

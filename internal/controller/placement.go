@@ -260,8 +260,11 @@ func (r *HPCArgoWorkflowJobReconciler) laneRefusal(job *hpcv1alpha1.HPCArgoWorkf
 	limit int32) string {
 	asked := askedLane(job)
 	class, ok := admission.ClassOf(site, job.Spec.Class)
-	if asked == "" || !ok || job.Spec.StepName == "" || asked == classDefaultLane(class) {
+	if asked == "" || !ok || asked == classDefaultLane(class) {
 		return ""
+	}
+	if job.Spec.StepName == "" {
+		return "lane " + strconv.Quote(asked) + " can be chosen only for a step of a pipeline; choose Auto"
 	}
 	why := lanes.Refusal(r.LaneCandidates, asked, lanes.Request{Class: class, Profile: site.Spec.Profile, LimitMinutes: limit})
 	if why == "" {
@@ -370,7 +373,11 @@ func (r *HPCArgoWorkflowJobReconciler) reflectLane(ctx context.Context, job *hpc
 	job.Status.Placement.QOS, job.Status.Placement.Reservation = run.QOS, run.Reservation
 	if p.LaneAsked != "" {
 		job.Status.Placement.Lane = run.QOS
-		job.Status.Placement.LaneReason = "the site refused lane " + p.QOS + "; the step ran on QoS " + run.QOS
+		refused := "the site refused lane " + p.QOS + "; the step ran on QoS " + run.QOS
+		if p.LaneReason != "" {
+			refused = p.LaneReason + "; then " + refused
+		}
+		job.Status.Placement.LaneReason = refused
 	}
 	if err := r.Status().Patch(ctx, job, client.MergeFrom(orig)); err != nil {
 		return err

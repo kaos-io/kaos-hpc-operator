@@ -196,3 +196,16 @@ func TestRefusalAndTry(t *testing.T) {
 		t.Fatalf("an ended reservation is not a refusal, got %q", why)
 	}
 }
+
+func TestTryChecksTheFitOfALaterAttempt(t *testing.T) {
+	c := Candidate{QOS: "test"}
+	req := Request{Class: hpcv1alpha1.SiteClass{Name: "g"}, Now: time.Now(), LimitMinutes: 20,
+		Profile: hpcv1alpha1.SiteProfile{QOS: []hpcv1alpha1.SiteQOS{{Name: "test", MaxWallTimeMinutes: 30}}}}
+	if _, why := Try([]Candidate{c}, "test", req); why != "" {
+		t.Fatalf("fits, got %q", why)
+	}
+	req.LimitMinutes = 45
+	if _, why := Try([]Candidate{c}, "test", req); !strings.Contains(why, "allows at most 30 min") {
+		t.Fatalf("want the fit reason, got %q", why)
+	}
+}

@@ -140,12 +140,15 @@ func Refusal(candidates []Candidate, qos string, req Request) string {
 	return unfit(c, req)
 }
 
-// Try returns the lane the person chose when it can be used now, else the reason it cannot (full, no live
-// reservation). It assumes Refusal is empty.
+// Try returns the lane the person chose when it can be used now, else the reason it cannot: it does not fit the
+// request (a later attempt asks for more time than its maximum), it is full, or it has no live reservation.
 func Try(candidates []Candidate, qos string, req Request) (Lane, string) {
 	c, ok := Find(candidates, qos)
 	if !ok {
 		return Lane{}, fmt.Sprintf("lane %q is not one this project may use", qos)
+	}
+	if why := unfit(c, req); why != "" {
+		return Lane{}, why
 	}
 	return available(c, req)
 }
