@@ -71,7 +71,7 @@ def walltime_problem(field: str, value: str) -> str:
 
 
 def lane_problem(field: str, value: str) -> str:
-    if value == LANE_AUTO or _LANE.match(value):
+    if value in ("", LANE_AUTO) or _LANE.match(value):  # empty is auto: a form left blank must not fail the run
         return ""
     return f"{field} is {value!r}. Choose auto or the name of a lane (letters, digits, dash, underscore, dot)."
 

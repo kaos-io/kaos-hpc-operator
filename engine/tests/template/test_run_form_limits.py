@@ -54,12 +54,12 @@ def test_should_refuse_a_time_limit_that_is_not_minutes_hours_or_empty(value):
     assert walltime_problem("one-walltime", value).startswith(f"one-walltime is {value!r}")
 
 
-@pytest.mark.parametrize("value", ["auto", "dev", "test", "my_lane-2.x"])
+@pytest.mark.parametrize("value", ["", "auto", "dev", "test", "my_lane-2.x"])  # empty = auto
 def test_should_accept_auto_or_a_lane_name(value):
     assert lane_problem("one-lane", value) == ""
 
 
-@pytest.mark.parametrize("value", ["", "dev lane", "-dev", "dev;x", "a" * 64])
+@pytest.mark.parametrize("value", ["dev lane", "-dev", "dev;x", "a" * 64])
 def test_should_refuse_a_lane_that_is_not_a_name(value):
     assert lane_problem("one-lane", value).startswith(f"one-lane is {value!r}")
 
@@ -95,13 +95,13 @@ def test_should_let_compose_pass_an_empty_or_valid_value():
     steps = _steps(_enhanced())
     compose.run_limits(steps, ["one="], ["one=auto"])
     compose.run_limits(steps, ["one=20m"], ["one=dev"])
+    compose.run_limits(steps, [], ["one="])  # an empty lane is auto
     compose.run_limits(steps, [], [])
 
 
 @pytest.mark.parametrize("walltimes,lanes,message", [
     (["one=abc"], [], "one-walltime is 'abc'"),
     (["one=0"], [], "one-walltime is '0'"),
-    ([], ["one="], "one-lane is ''"),
     ([], ["one=a b"], "one-lane is 'a b'"),
     (["nope=20"], [], "nope-walltime: the pipeline has no step 'nope'"),
     ([], ["nope=dev"], "nope-lane: the pipeline has no step 'nope'"),
