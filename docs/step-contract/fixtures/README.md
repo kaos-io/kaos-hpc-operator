@@ -24,6 +24,7 @@ not in these fixtures, because an input is read through `ledger`, not through `p
 | `context-matrix-upstream.json` | The context of `pick-best`, which needs the matrix step `train`: `upstream.train` is `result-matrix.json`. |
 | `result-ok.json` | The result of `prepare`: one read, one write (a dataset). |
 | `result-mlflow.json` | A result of a step that logged to MLflow: `result-ok` plus the optional last field `mlflow_run_id`. |
+| `result-mlflow-models.json` | `result-mlflow` plus the three entries kaos-lib adds for MLflow models: one logged, one registered (in `writes`) and one loaded (in `reads`). |
 | `result-model.json` | The result of `train`: two reads (one of a dataset produced in the run), one write (a model). |
 | `result-reused.json` | The result of `train` as a run that starts from a later step hands it on: `result-model` with `path` on the model's write, the folder of the run that wrote it (section 13). |
 | `result-skipped.json` | The result of a step that ended itself as skipped with `step.skip("reason")`: no values, no reads, no writes. |

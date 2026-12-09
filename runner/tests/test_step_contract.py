@@ -579,6 +579,11 @@ OK_READ = {"name": "raw", "repo": "dataset-raw-images", "owner": None, "ref": "l
 OK_WRITE = {"name": "embeddings", "type": "dataset", "repo": "dataset-hera-demo-embeddings", "commit": "3" * 64}
 
 
+ML_READ = {"name": "models:/hera-demo/3", "repo": "mlflow", "owner": None, "ref": "models:/hera-demo/3", "commit": "3"}
+ML_LOGGED = {"name": "models:/m-7d2c1e9a4b5f4c3d8e0a1b2c3d4e5f60", "type": "model", "repo": "mlflow", "commit": "5f0c2a9e7b3d"}
+ML_REGISTERED = {"name": "models:/hera-demo/4", "type": "model", "repo": "mlflow", "commit": "4"}
+
+
 def _result_file(**over):
     value = {"version": 1, "status": "ok", "values": {"rows": 1}, "reads": [OK_READ], "writes": [OK_WRITE]}
     value.update(over)
@@ -600,6 +605,7 @@ BAD_RESULTS = [
     (b'{"version":1,"status":"ok","values":{},"reads":[{"name":"raw","name":"raw"}],"writes":[]}', "appears twice"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"extra":1}', "unknown field `extra`"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":""}', "`mlflow_run_id` that is not a string"),
+    (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":null}', "`mlflow_run_id` that is not a string"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":7}', "`mlflow_run_id` that is not a string"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":"' + b"a" * 129 + b'"}', "1 to 128 characters"),
     (b'{"version":1,"status":"ok","values":{},"reads":[],"writes":[],"mlflow_run_id":"r","other":1}', "unknown field `other`"),
@@ -624,6 +630,19 @@ BAD_RESULTS = [
     (_result_file(writes=[dict(OK_WRITE, type="model", repo="dataset-hera-demo-embeddings")]), "outputs-<app>"),
     (_result_file(writes=[_without(OK_WRITE, "type")]), "no `type`"),
     (_result_file(writes=[dict(OK_WRITE, path=7)]), "not a string"),
+    (_result_file(reads=[dict(ML_READ, ref="models:/other/1")]), "same models:/ URI"),
+    (_result_file(reads=[dict(ML_READ, owner="p")]), "owner null"),
+    (_result_file(reads=[dict(ML_READ, name="runs:/abc/model", ref="runs:/abc/model")]), "same models:/ URI"),
+    (_result_file(reads=[dict(ML_READ, commit="")]), "non-empty text"),
+    (_result_file(reads=[dict(ML_READ, commit="a b")]), "non-empty text"),
+    (_result_file(reads=[dict(ML_READ, commit="a" * 257)]), "non-empty text"),
+    (_result_file(reads=[dict(ML_READ, repo="mlflow2")]), "repo (dataset-"),
+    (_result_file(writes=[dict(ML_LOGGED, type="artifact")]), "type must be model"),
+    (_result_file(writes=[dict(ML_LOGGED, name="m-1")]), "models:/ or runs:/ URI"),
+    (_result_file(writes=[dict(ML_LOGGED, name="s3://b/k")]), "models:/ or runs:/ URI"),
+    (_result_file(writes=[dict(ML_LOGGED, commit="")]), "non-empty text"),
+    (_result_file(writes=[dict(ML_LOGGED, commit=7)]), "non-empty text"),
+    (_result_file(writes=[dict(ML_LOGGED, name="models:/" + "a" * 250)]), "models:/ or runs:/ URI"),
 ]
 
 
@@ -649,6 +668,25 @@ def test_a_result_with_the_mlflow_run_id_kaos_lib_writes_is_accepted_and_kept_la
     assert list(got) == ["version", "status", "values", "reads", "writes", "mlflow_run_id"]
 
 
+def test_a_result_with_a_128_character_mlflow_run_id_is_accepted():
+    raw = _result_file(mlflow_run_id="a" * 128)
+    assert json.loads(result.check(raw))["mlflow_run_id"] == "a" * 128
+
+
+@pytest.mark.parametrize("reads, writes", [
+    ([], [ML_LOGGED]),                                              # a model that was logged
+    ([], [ML_REGISTERED]),                                          # a model that was registered
+    ([ML_READ], []),                                                # a registered model that was loaded
+    ([dict(ML_READ, name="models:/x/latest", ref="models:/x/latest", commit="latest")], []),
+    ([dict(ML_READ, name="models:/x@champion", ref="models:/x@champion", commit="models:/x@champion")], []),
+    ([], [dict(ML_LOGGED, name="runs:/0123abcd/model")]),
+    ([OK_READ, ML_READ], [OK_WRITE, ML_LOGGED, ML_REGISTERED]),    # next to the data entries, order kept
+])
+def test_the_model_entries_kaos_lib_adds_for_mlflow_are_accepted_as_they_are(reads, writes):
+    got = json.loads(result.check(_result_file(reads=reads, writes=writes)))
+    assert got["reads"] == reads and got["writes"] == writes
+
+
 def test_a_result_without_an_mlflow_run_id_is_unchanged():
     assert "mlflow_run_id" not in json.loads(result.check(_result_file()))
 
@@ -660,7 +698,8 @@ def test_the_runners_check_and_the_reference_checker_agree_on_the_shape_of_every
     ref = reference_wire()
     cases = [raw for raw, _ in BAD_RESULTS] + [_result_file(), helpers.fixture("result-ok.json").encode(),
                                                 helpers.fixture("result-model.json").encode(),
-                                                helpers.fixture("result-mlflow.json").encode()]
+                                                helpers.fixture("result-mlflow.json").encode(),
+                                                helpers.fixture("result-mlflow-models.json").encode()]
     compared = 0
     for raw in cases:
         if b"E400" in raw or b"e999" in raw:
@@ -679,6 +718,8 @@ def test_the_runners_check_and_the_reference_checker_agree_on_the_shape_of_every
         assert runner_ok == (ref.shape_of_result(value) == ""), raw
         compared += 1
     assert compared >= 20
+    assert ref.shape_of_result({"version": 1, "status": "ok", "values": {}, "reads": [ML_READ],
+                                "writes": [ML_LOGGED, ML_REGISTERED]}) == ""
 
 
 # ------------------------------------------------ the run form's checkpoint interval reaches the job's copier

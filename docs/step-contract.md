@@ -377,6 +377,19 @@ A write, with its fields in this order:
 | `line` | string, optional | Reserved, as above. |
 | `path` | string, optional | Where the model or artifact lives when it comes from an earlier run: `<name>/<experiment>/<run>/` of that run, with a final `/`. Only the platform writes it, in the result it hands on for a step this run does not run again (section 13); a step never does. Absent means `<name>/<experiment>/<run>/` of the run that reads it. Datasets need none: they are read by commit. kaos-lib reads a model or an artifact from `path` when it is there; a kaos-lib that does not know the field looks under this run's folder and fails the step, naming the missing files. |
 
+**Models of MLflow.** A step that logs, registers or loads a model through MLflow also has an entry for it, written by
+kaos-lib (PRD 2777 AC-26). These are the only entries with `repo` `mlflow`, and they are not datasets; the shapes are exactly these:
+
+| What the step did | Entry | `name` | `type` | `commit` |
+|---|---|---|---|---|
+| logged a model | in `writes` | the model URI MLflow returned: `models:/m-<id>` (or `runs:/...`) | `model` | the id of the MLflow run, else of the model |
+| registered a model | in `writes` | `models:/<name>/<version>` | `model` | the version |
+| loaded a registered model | in `reads` | the `models:/` URI it asked for; `ref` is the same URI, `owner` is `null` | | the version, the last part of the URI, or the whole URI for an alias |
+
+For these `repo` is `mlflow`, `name` and `commit` are non-empty text without whitespace of at most 256 characters, and the
+rules above (a name of lowercase letters, a 64-hex commit, `dataset-` and `outputs-` repositories) do not apply. An entry with `repo` `mlflow` of
+any other shape is refused.
+
 **The run's ledger.** Compose writes one output, `kaos-ledger`: a ledger with no writes and one read for
 each declared input name, in the pipeline's order of steps and then the order of declaration. Two input
 names on the same repository and commit stay two reads. Each step's result adds its own reads and writes.

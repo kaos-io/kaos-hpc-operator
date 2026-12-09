@@ -120,11 +120,39 @@ def _fields(entry, required, optional):
     return ''
 
 
+MLFLOW_REPO = 'mlflow'    # the repo of a model entry kaos-lib adds for a model MLflow logged, registered or loaded
+MLFLOW_MAX = 256
+_MODEL_URI = re.compile(r'^models:/\S+$')               # a registered or logged model, or one that was loaded
+_MODEL_WRITE_URI = re.compile(r'^(models|runs):/\S+$')   # a logged model has the URI MLflow returned (models:/m-<id>, or runs:/...)
+_MLFLOW_COMMIT = re.compile(r'^\S+$')                   # a run id, a model id, a version, or the last part of the URI
+
+
+def _bad_mlflow_read(e):
+    """Section 5, a model the step loaded: name and ref are the models:/ URI, owner null, commit the version (or the URI's
+    last part); the same rules as shape_of_read in hack/contract-checks/wire.py."""
+    if not isinstance(e['name'], str) or len(e['name']) > MLFLOW_MAX or not _MODEL_URI.match(e['name']) \
+            or e['ref'] != e['name'] or e['owner'] is not None \
+            or not isinstance(e['commit'], str) or len(e['commit']) > MLFLOW_MAX or not _MLFLOW_COMMIT.match(e['commit']):
+        return 'is a model of MLflow, so its name and ref must be the same models:/ URI, its owner null and its commit a non-empty text'
+    return ''
+
+
+def _bad_mlflow_write(e):
+    """Section 5, a model the step logged or registered: type model, name the model URI, commit a run id, model id or version."""
+    if e['type'] != 'model' or not isinstance(e['name'], str) or len(e['name']) > MLFLOW_MAX \
+            or not _MODEL_WRITE_URI.match(e['name']) \
+            or not isinstance(e['commit'], str) or len(e['commit']) > MLFLOW_MAX or not _MLFLOW_COMMIT.match(e['commit']):
+        return 'is in the repo mlflow, so its type must be model, its name a models:/ or runs:/ URI and its commit a non-empty text'
+    return ''
+
+
 def _bad_read(e):
     """docs/step-contract.md, section 5 (a read); the same rules as shape_of_read in hack/contract-checks/wire.py."""
     bad = _fields(e, READ_FIELDS[:5], READ_FIELDS[5:])
     if bad:
         return bad
+    if e['repo'] == MLFLOW_REPO:
+        return _bad_mlflow_read(e)
     if not _name(e['name']) or not isinstance(e['repo'], str) or not e['repo'].startswith('dataset-') \
             or not isinstance(e['commit'], str) or not COMMIT.match(e['commit']):
         return 'has a name, a repo (dataset-...) or a commit (64 hex characters) that is not valid'
@@ -138,6 +166,8 @@ def _bad_write(e):
     bad = _fields(e, WRITE_FIELDS[:4], WRITE_FIELDS[4:])
     if bad:
         return bad
+    if e['repo'] == MLFLOW_REPO:
+        return _bad_mlflow_write(e)
     if not _name(e['name']) or e['type'] not in TYPES or not isinstance(e['commit'], str) or not COMMIT.match(e['commit']):
         return 'has a name, a type (model, artifact or dataset) or a commit (64 hex characters) that is not valid'
     repo = e['repo']
