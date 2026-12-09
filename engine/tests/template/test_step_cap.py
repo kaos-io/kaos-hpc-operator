@@ -54,14 +54,33 @@ def _form(wft):
     return {p["name"]: p for p in wft["spec"]["arguments"]["parameters"]}
 
 
-# ------------------------------------------------------------------ the form has no time field
+# ------------------------------------------------------------------ the form's time limit and lane
 
-@pytest.mark.parametrize("kind", ["ingest", "transform", "train", "evaluate", "publish", "control"])
-def test_should_have_no_form_field_ending_walltime_or_checkpoint_every(kind):
+@pytest.mark.parametrize("kind", ["ingest", "publish", "control"])
+def test_should_give_a_step_that_never_runs_on_hpc_no_time_or_lane_field(kind):
     wft = _enhanced(kind=kind)
-    assert [n for n in _form(wft) if n.endswith(("-walltime", "-checkpoint-every"))] == []
+    assert [n for n in _form(wft) if n.endswith(("-walltime", "-lane", "-checkpoint-every"))] == []
     args = _template(wft, "compose-and-validate")["container"]["args"]
-    assert not {"--walltime", "--checkpoint-every", "--resumable-lead"} & set(args)
+    assert not {"--walltime", "--lane", "--checkpoint-every", "--resumable-lead"} & set(args)
+
+
+@pytest.mark.parametrize("kind", ["transform", "train", "evaluate"])
+def test_should_give_an_hpc_step_a_time_limit_and_a_lane_and_never_a_checkpoint_interval(kind):
+    wft = _enhanced(kind=kind)
+    form = _form(wft)
+    assert form["one-walltime"]["value"] == "" and form["one-lane"]["value"] == "auto"
+    assert [n for n in form if n.endswith("-checkpoint-every")] == []
+    args = _template(wft, "compose-and-validate")["container"]["args"]
+    assert args[args.index("--walltime") + 1] == "one={{workflow.parameters.one-walltime}}"
+    assert args[args.index("--lane") + 1] == "one={{workflow.parameters.one-lane}}"
+    assert not {"--checkpoint-every", "--resumable-lead"} & set(args)
+
+
+def test_should_give_no_time_or_lane_field_without_an_hpc_class():
+    ctx = _context()
+    ctx["hpc"]["enabled"] = False
+    wft = _enhanced(ctx)
+    assert [n for n in _form(wft) if n.endswith(("-walltime", "-lane"))] == []
 
 
 def test_should_write_no_time_annotation_on_a_step():
@@ -108,7 +127,7 @@ def test_should_keep_the_compose_step_on_its_own_fixed_deadline():
 def test_should_pass_the_cap_as_the_time_limit_of_the_hpc_twin_and_no_resumable_value():
     wft = _enhanced(_context(stepCapMinutes=90))
     args = _arguments(wft, "one-hpc")
-    assert args["time-limit"] == "90"
+    assert args["step-cap"] == "90" and args["time-limit"].endswith(", 90) : 90)}}")
     assert args["deadline-seconds"] == str((2 * 90 + STAGING_ALLOWANCE_MINUTES) * 60) == "270000"
     assert "resumable" not in args and "resumable-lead" not in args
     twin = _template(wft, meluxina.HPC_TWIN_TEMPLATE)
@@ -119,7 +138,8 @@ def test_should_pass_the_cap_as_the_time_limit_of_the_hpc_twin_and_no_resumable_
 def test_should_default_the_hpc_time_limit_to_the_seven_day_cap():
     ctx = _context()
     ctx.pop("stepCapMinutes", None)
-    assert _arguments(_enhanced(ctx), "one-hpc")["time-limit"] == str(7 * DAY)
+    args = _arguments(_enhanced(ctx), "one-hpc")
+    assert args["step-cap"] == str(7 * DAY) and args["time-limit"].endswith(f", {7 * DAY}) : {7 * DAY})}}}}")
 
 
 # ------------------------------------------------------------------ promote-<name>

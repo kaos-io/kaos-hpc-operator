@@ -95,6 +95,16 @@ func TestPlacementLines(t *testing.T) {
 			hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseAdmitted,
 				Placement: &hpcv1alpha1.Placement{TimeLimitMinutes: 30, Source: hpcv1alpha1.PlacementDeclared, QOS: "default"}},
 			[]string{"HPC: waiting · lane standard · time limit 30 min (declared), at most 60 min over all its jobs"}},
+		{"waiting_run_form_limit_says_run_form_not_declared",
+			hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseAdmitted,
+				Placement: &hpcv1alpha1.Placement{TimeLimitMinutes: 20, Source: hpcv1alpha1.PlacementRunForm, QOS: "test",
+					LaneAsked: "test", Lane: "test"}},
+			[]string{"HPC: waiting · lane test · time limit 20 min (run form)"}},
+		{"waiting_a_lane_asked_for_and_not_used_says_both_and_why",
+			hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseAdmitted,
+				Placement: &hpcv1alpha1.Placement{TimeLimitMinutes: 20, Source: hpcv1alpha1.PlacementRunForm, QOS: "",
+					LaneAsked: "dev", Lane: "default", LaneReason: `lane "dev" is full; the step runs under Auto`}},
+			[]string{`HPC: waiting · lane standard (asked for dev): lane "dev" is full; the step runs under Auto · time limit 20 min (run form)`}},
 		{"succeeded_prints_nothing_extra", hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseSucceeded, Placement: learned}, nil},
 	}
 	for _, tc := range cases {

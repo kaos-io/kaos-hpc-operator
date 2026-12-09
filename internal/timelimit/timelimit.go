@@ -72,9 +72,9 @@ type Caps struct {
 	Spec, Class, Site int32
 }
 
-// lowest is the limit of one job that is not learned: the most a job can get (the lowest of the class's and
+// Lowest is the limit of one job that is not learned: the most a job can get (the lowest of the class's and
 // the site's maximum), and never more than the cap.
-func (c Caps) lowest() int32 {
+func (c Caps) Lowest() int32 {
 	m := c.Spec
 	for _, v := range []int32{c.Class, c.Site} {
 		if v > 0 && v < m {
@@ -89,7 +89,7 @@ func (c Caps) lowest() int32 {
 // p95 x Margin rounded up to RoundMinutes, at least RoundMinutes and at most that; a learned limit that
 // reaches it is the declared one.
 func Learn(samples []time.Duration, caps Caps) (int32, hpcv1alpha1.PlacementSource) {
-	job := caps.lowest()
+	job := caps.Lowest()
 	if len(samples) < MinSamples {
 		return job, hpcv1alpha1.PlacementDeclared
 	}
@@ -110,7 +110,7 @@ func Learn(samples []time.Duration, caps Caps) (int32, hpcv1alpha1.PlacementSour
 // would otherwise be killed again at 2x and fail where the full limit passes; each kill wastes the node time it
 // ran. So a step is killed at most once, and the worst case is one queue wait more.
 func Retry(caps Caps) int32 {
-	return caps.lowest()
+	return caps.Lowest()
 }
 
 // percentile is the nearest-rank percentile of a non-empty sample set.

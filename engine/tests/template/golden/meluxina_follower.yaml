@@ -10,6 +10,12 @@ inputs:
   - name: hpc-class
   - name: idle-timeout
     value: ''
+  - name: time-limit-source
+    value: ''
+  - name: step-cap
+    value: ''
+  - name: hpc-lane
+    value: auto
   - name: kaos-context
 activeDeadlineSeconds: '{{inputs.parameters.deadline-seconds}}'
 retryStrategy:
@@ -55,6 +61,12 @@ container:
     value: '{{inputs.parameters.step-command}}'
   - name: SLURM_TIME_LIMIT
     value: '{{inputs.parameters.time-limit}}'
+  - name: HPC_TIME_LIMIT_SOURCE
+    value: '{{inputs.parameters.time-limit-source}}'
+  - name: HPC_STEP_CAP_MINUTES
+    value: '{{inputs.parameters.step-cap}}'
+  - name: HPC_LANE
+    value: '{{inputs.parameters.hpc-lane}}'
   - name: HPC_CLASS
     value: '{{inputs.parameters.hpc-class}}'
   - name: HPC_IDLE_TIMEOUT_MINUTES

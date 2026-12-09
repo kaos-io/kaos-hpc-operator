@@ -206,6 +206,10 @@ const (
 	// ReasonTimeLimitRetry: the attempt hit a learned time limit (Slurm TIMEOUT) below the spec's
 	// cap; the job runs once more at the declared limit (PRD-HPC-1461 D-67).
 	ReasonTimeLimitRetry = "TimeLimitRetry"
+	// ReasonLaneNotAllowed: the lane the person chose (spec.lane) is not one this step may use: not in the
+	// controller's candidate list and not the class default, not allowed for the class, preemptible, or its
+	// maximum time is below the step's limit. Terminal, with the phase Refused (PRD-HPC-1461 D-84, AC-108).
+	ReasonLaneNotAllowed = "LaneNotAllowed"
 	// ReasonNoProgress: a continuation did not get past the checkpoint it started from (D-75 3).
 	ReasonNoProgress = "NoProgress"
 	// Tier 1 (D-75): a step without a checkpoint is re-run from the start after an end that is not its
@@ -281,6 +285,21 @@ type HPCArgoWorkflowJobSpec struct {
 	// site's and the data access's maximum.
 	// +kubebuilder:validation:Minimum=1
 	WallTimeMinutes int32 `json:"wallTimeMinutes"`
+	// TimeLimitSource says who set wallTimeMinutes when it is not the platform's own cap: run-form means the person
+	// who started the run gave this step a time limit in the run form (PRD-HPC-1461 D-84, F-59). The controller then
+	// asks the site for that limit (still bounded by the class's and the site's maximum) instead of the learned one,
+	// and status.placement.source says so. Empty: wallTimeMinutes is the platform's cap.
+	// +kubebuilder:validation:Enum=run-form
+	// +optional
+	TimeLimitSource string `json:"timeLimitSource,omitempty"`
+	// Lane is the lane (site QoS name) the person who started the run chose for this step in the run form
+	// (PRD-HPC-1461 D-84, F-59). Empty or auto: the controller chooses (D-68). Any other value must be a lane of the
+	// controller's candidate list or the class's own default QoS, and the step's time limit must fit it; else the job
+	// is refused at admission with the reason in status. A chosen lane that is full, refused by the site or whose
+	// reservation has ended falls back to auto, and status.placement says so.
+	// +kubebuilder:validation:Pattern=`^(auto|[A-Za-z0-9][A-Za-z0-9_.-]{0,62})$`
+	// +optional
+	Lane string `json:"lane,omitempty"`
 	// Nodes the job asks for. Only 1 is admitted (D-41, CON-06); more is refused with a reason.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=1
@@ -676,7 +695,7 @@ type AttemptRecord struct {
 }
 
 // PlacementSource says where a Placement's time limit came from.
-// +kubebuilder:validation:Enum=declared;learned;timeout-retry
+// +kubebuilder:validation:Enum=declared;learned;timeout-retry;run-form
 type PlacementSource string
 
 const (
@@ -686,7 +705,16 @@ const (
 	PlacementLearned PlacementSource = "learned"
 	// PlacementTimeoutRetry: the learned limit timed out; this is the one retry at the declared limit.
 	PlacementTimeoutRetry PlacementSource = "timeout-retry"
+	// PlacementRunForm: the person who started the run gave the step this time limit in the run form (D-84), bounded
+	// by the class's and the site's maximum and the project's cap.
+	PlacementRunForm PlacementSource = "run-form"
 )
+
+// TimeLimitRunForm is the value of spec.timeLimitSource for a limit the run form gave.
+const TimeLimitRunForm = "run-form"
+
+// LaneAuto is the value of spec.lane that leaves the lane to the controller (D-68).
+const LaneAuto = "auto"
 
 // Placement is the time limit the controller chose for the job's current attempt (PRD-HPC-1461
 // D-67, F-41). The spec's wallTimeMinutes is the cap: the limit never exceeds it.
@@ -713,6 +741,18 @@ type Placement struct {
 	// was rewritten. Empty: no refusal.
 	// +optional
 	RefusedQOS string `json:"refusedQOS,omitempty"`
+	// LaneAsked is the lane the person chose in the run form (spec.lane), when it is not auto. Absent: the
+	// controller chose (D-68). Set together with Lane and, when they differ, LaneReason (PRD-HPC-1461 D-84, F-59).
+	// +optional
+	LaneAsked string `json:"laneAsked,omitempty"`
+	// Lane is the lane the attempt was placed in, by name (the class's own default QoS name when no lane was
+	// used), set when a lane was asked for. It follows what the runner submitted with, as QOS does.
+	// +optional
+	Lane string `json:"lane,omitempty"`
+	// LaneReason says why Lane is not LaneAsked: the lane was full, its reservation had ended, or the site refused
+	// it, so the step ran under auto (D-84: "asked for dev, ran on default"). Empty when they are the same.
+	// +optional
+	LaneReason string `json:"laneReason,omitempty"`
 	// Resumable is whether the step is treated as resumable, and whether that is verified (D-74). Absent for
 	// a step with no earlier continuation evidence and no declaration.
 	// +optional

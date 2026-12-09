@@ -286,7 +286,9 @@ def test_an_item_has_an_hpc_variant_in_its_round_and_the_template_joins_both():
     args = {p["name"]: p["value"] for p in twin["arguments"]["parameters"]}
     assert args["node-suffix"] == "-{{=item.index}}" and args["kaos-item"] == "{{item.index}}"
     assert args["kaos-context"] == next(p["value"] for p in run["arguments"]["parameters"] if p["name"] == "kaos-context")
-    assert args["time-limit"] == "10080", "the platform's cap, not a form value"
+    assert "10080" in args["time-limit"] and "workflow.parameters['train-walltime']" in args["time-limit"], \
+        "the run form's value, never above the platform's cap"
+    assert args["hpc-lane"] == "{{workflow.parameters.train-lane}}" and args["step-cap"] == "10080"
     for out in fan["outputs"]["parameters"]:
         expression = out["valueFrom"]["expression"]
         assert "steps[\"run\"]" in expression and "steps[\"run-hpc\"]" in expression and "steps[\"rest\"]" in expression

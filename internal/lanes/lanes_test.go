@@ -1,6 +1,7 @@
 package lanes
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -141,5 +142,57 @@ func TestChooseNeverPlacesAProductionJobInTest(t *testing.T) {
 	}
 	if l, ok := Choose(cands, req(20, nil)); !ok || l != (Lane{"dev", "gpudev"}) {
 		t.Fatalf("a 20 minute job, which fits test, should use the dev reservation in production, got %+v %v", l, ok)
+	}
+}
+
+// D-84: a lane the person chose is refused when it can never serve the step, and falls back when only the moment is wrong.
+func TestRefusalAndTry(t *testing.T) {
+	end := metav1.NewTime(time.Now().Add(time.Hour))
+	req := Request{
+		Class: hpcv1alpha1.SiteClass{Name: "gpu", Partition: "gpu", QOS: "default"},
+		Profile: hpcv1alpha1.SiteProfile{
+			QOS: []hpcv1alpha1.SiteQOS{{Name: "default", MaxWallTimeMinutes: 2880}, {Name: "test", MaxWallTimeMinutes: 30, MaxJobsPerUser: 1},
+				{Name: "dev", MaxWallTimeMinutes: 360, MaxJobsPerUser: 1}},
+			Reservations: []hpcv1alpha1.SiteReservation{{Name: "gpudev", Partition: "gpu", EndTime: &end}}},
+		LimitMinutes: 20, Now: time.Now(), InUse: func(string) int32 { return 0 },
+	}
+	cands := []Candidate{{QOS: "test"}, {QOS: "dev", ReservationByPartition: map[string]string{"gpu": "gpudev"}}}
+
+	if why := Refusal(cands, "test", req); why != "" {
+		t.Fatalf("test fits 20 min: refused %q", why)
+	}
+	if why := Refusal([]Candidate{cands[1]}, "test", req); !strings.Contains(why, "not one this project may use") {
+		t.Fatalf("a lane outside the list is refused, got %q", why)
+	}
+	long := req
+	long.LimitMinutes = 60
+	if why := Refusal(cands, "test", long); !strings.Contains(why, "allows at most 30 min") {
+		t.Fatalf("a limit over the lane maximum is refused, got %q", why)
+	}
+	if why := Refusal(cands, "dev", long); why != "" {
+		t.Fatalf("dev fits 60 min: refused %q", why)
+	}
+
+	if l, why := Try(cands, "dev", req); why != "" || l != (Lane{QOS: "dev", Reservation: "gpudev"}) {
+		t.Fatalf("dev is free: got %+v %q", l, why)
+	}
+	full := req
+	full.InUse = func(q string) int32 {
+		if q == "test" {
+			return 1
+		}
+		return 0
+	}
+	if _, why := Try(cands, "test", full); !strings.Contains(why, "is full") {
+		t.Fatalf("a held one-job slot is a fallback, got %q", why)
+	}
+	past := metav1.NewTime(time.Now().Add(-time.Hour))
+	ended := req
+	ended.Profile.Reservations = []hpcv1alpha1.SiteReservation{{Name: "gpudev", Partition: "gpu", EndTime: &past}}
+	if _, why := Try(cands, "dev", ended); !strings.Contains(why, "no live reservation") {
+		t.Fatalf("an ended reservation is a fallback, got %q", why)
+	}
+	if why := Refusal(cands, "dev", ended); why != "" {
+		t.Fatalf("an ended reservation is not a refusal, got %q", why)
 	}
 }

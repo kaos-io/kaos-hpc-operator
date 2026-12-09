@@ -18,7 +18,7 @@ CTX = yaml.safe_load((ENGINE / "kubecore" / "local-dev" / "pipeline-context.yaml
 
 # order_form's output on tests/app before the form_rank refactor (a pure refactor: this must not move).
 APP_ORDER = ["pipeline-info", "experiment-name", "experiment-description", "dataset", "dataset-loading-class",
-             "hello-world-class", "reuse-from-run",
+             "hello-world-class", "hello-world-walltime", "hello-world-lane", "reuse-from-run",
              "start-from-step", "target-step", "promote-loaded", "config"]
 LEAVES = ["learning-rate", "optimizer", "batch-size"]    # what derive_tree adds: group dropdown and its leaves
 
@@ -61,7 +61,11 @@ def test_rank_covers_every_parameter_and_sort_is_the_order_form_key():
     assert rank["pipeline-info"] == {"role": "info", "step": None, "sort": (0, 0)}
     assert rank["hello-world-class"]["role"] == "class" and rank["hello-world-class"]["step"] == "hello-world"
     assert rank["dataset-loading-class"]["step"] == "dataset-loading"
-    assert not [n for n in rank if n.endswith(("-walltime", "-checkpoint-every"))]
+    # a step offered an HPC class has a time limit and a lane of its own (PRD-HPC-1461 D-84); nothing sets a checkpoint interval
+    assert not [n for n in rank if n.endswith("-checkpoint-every")]
+    assert rank["hello-world-walltime"] == {"role": "walltime", "step": "hello-world", "sort": (4, 6)}
+    assert rank["hello-world-lane"] == {"role": "lane", "step": "hello-world", "sort": (4, 7)}
+    assert "dataset-loading-walltime" not in rank, "a step that produces a dataset never runs on HPC"
     assert rank["reuse-from-run"]["role"] == "reuse" and rank["start-from-step"]["role"] == "start"
     assert rank["target-step"]["role"] == "target"
     assert rank["promote-loaded"]["role"] == "promote"

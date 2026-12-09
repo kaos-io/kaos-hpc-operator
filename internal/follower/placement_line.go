@@ -29,7 +29,7 @@ func placementLines(job *hpcv1alpha1.HPCArgoWorkflowJob) []string {
 	if job.Status.Placement == nil && job.Status.PendingReason == "" && run == nil {
 		return nil
 	}
-	parts := []string{"HPC: waiting", "lane " + laneOf(job.Status.Placement), timeLimitText(job)}
+	parts := []string{"HPC: waiting", "lane " + laneText(job.Status.Placement), timeLimitText(job)}
 	if t := resumableText(job); t != "" {
 		parts = append(parts, t)
 	}
@@ -57,7 +57,7 @@ func runningLines(job *hpcv1alpha1.HPCArgoWorkflowJob) []string {
 	if run.StartTime != nil {
 		head += " since " + run.StartTime.UTC().Format("15:04") + " UTC"
 	}
-	parts := []string{head, "lane " + lane, timeLimitText(job)}
+	parts := []string{head, "lane " + laneText(p), timeLimitText(job)}
 	if t := resumableText(job); t != "" {
 		parts = append(parts, t)
 	}
@@ -130,6 +130,20 @@ func laneOf(p *hpcv1alpha1.Placement) string {
 	return p.QOS
 }
 
+// laneText is laneOf, and when the person chose a lane that was not the one used, says so: "asked for dev, ran on
+// default" (PRD-HPC-1461 D-84), with the reason.
+func laneText(p *hpcv1alpha1.Placement) string {
+	lane := laneOf(p)
+	if p == nil || p.LaneAsked == "" || p.LaneAsked == p.Lane {
+		return lane
+	}
+	text := fmt.Sprintf("%s (asked for %s)", lane, p.LaneAsked)
+	if p.LaneReason != "" {
+		text += ": " + p.LaneReason
+	}
+	return text
+}
+
 // timeLimitText says the limit and where it came from.
 func timeLimitText(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
 	limit := job.EffectiveWallMinutes()
@@ -144,6 +158,8 @@ func timeLimitText(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
 			src = fmt.Sprintf("learned from %d %s", p.Samples, runs)
 		case hpcv1alpha1.PlacementTimeoutRetry:
 			src = "retry at the full limit after a timeout"
+		case hpcv1alpha1.PlacementRunForm:
+			src = "run form"
 		}
 	}
 	text := fmt.Sprintf("time limit %d min (%s)", limit, src)

@@ -750,6 +750,7 @@ spec:
                       - declared
                       - learned
                       - timeout-retry
+                      - run-form
                       type: string
                     message:
                       description: Message is the job's status.message (a plain sentence

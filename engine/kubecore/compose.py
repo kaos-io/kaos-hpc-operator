@@ -83,12 +83,16 @@ from kubecore import derive_tree, rerun
 from kubecore.run_settings import (
     DEFAULT_PARALLEL,
     class_problem,
+    lane_field,
+    lane_problem,
     matrix_field,
     matrix_items,
     parallel_count,
     parallel_field,
     promote_field,
     promote_problem,
+    walltime_field,
+    walltime_problem,
 )
 from kubecore.step_contract import (
     CONTEXT_CAP,
@@ -341,6 +345,20 @@ def run_classes(steps: list, chosen: list, offers: str) -> None:
         problem = class_problem(step, value, table[step])
         if problem:
             raise ComposeError(problem)
+
+
+def run_limits(steps: list, walltimes: list, lanes: list) -> None:
+    """The time limit and the lane the form gives each HPC step (`<step>-walltime`, `<step>-lane`, PRD-HPC-1461 D-84)
+    must be well formed and belong to a step of the pipeline: a run submitted around the form with a value that is
+    not ends here, before the first step. Whether a lane suits the step is the controller's to judge, not the engine's."""
+    known = {step["name"] for step in steps}
+    for field, given, problem in ((walltime_field, _pairs(walltimes), walltime_problem), (lane_field, _pairs(lanes), lane_problem)):
+        for name, value in given.items():
+            if name not in known:
+                raise ComposeError(f"{field(name)}: the pipeline has no step '{name}'")
+            message = problem(field(name), value)
+            if message:
+                raise ComposeError(message)
 
 
 def run_matrix(steps: list, matrices: list, parallels: list) -> dict:
@@ -755,6 +773,10 @@ def main(argv=None) -> None:
                         help="The run form's <step>-class (repeatable).")
     parser.add_argument("--class-offers", default="",
                         help="JSON {step: {offered, refused}}: the classes the form offers each step.")
+    parser.add_argument("--walltime", action="append", default=[], metavar="STEP=VALUE",
+                        help="The run form's <step>-walltime: the time limit of an HPC step, empty or 90, 90m, 2h (repeatable).")
+    parser.add_argument("--lane", action="append", default=[], metavar="STEP=VALUE",
+                        help="The run form's <step>-lane: auto or the name of a lane for an HPC step (repeatable).")
     parser.add_argument("--matrix", action="append", default=[], metavar="STEP=JSON",
                         help="The run form's <step>-matrix: the combinations of a matrix step (repeatable).")
     parser.add_argument("--parallel", action="append", default=[], metavar="STEP=VALUE",
@@ -804,6 +826,7 @@ def main(argv=None) -> None:
                         else "false: its version stays sealed and latest does not move")
                 print(f"dataset {name}: {promote_field(name)} is {what}")
             run_classes(steps, args.classes, args.class_offers)
+            run_limits(steps, args.walltime, args.lane)
             claim_run(args.app, args.run, args.run_uid)
             if reuse_run:
                 reuse = rerun.prepare(

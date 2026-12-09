@@ -74,6 +74,8 @@ def test_serve_env_is_the_follower_interface(serve):
             "IMAGE_REF": "{{inputs.parameters.image}}", "STEP_COMMAND": "{{inputs.parameters.step-command}}",
             "SLURM_TIME_LIMIT": "{{inputs.parameters.time-limit}}", "HPC_CLASS": "{{inputs.parameters.hpc-class}}",
             "HPC_IDLE_TIMEOUT_MINUTES": "{{inputs.parameters.idle-timeout}}",
+            "HPC_TIME_LIMIT_SOURCE": "{{inputs.parameters.time-limit-source}}",
+            "HPC_STEP_CAP_MINUTES": "{{inputs.parameters.step-cap}}", "HPC_LANE": "{{inputs.parameters.hpc-lane}}",
             # the step contract: the follower gets the step's context exactly as the step's pod would
             "KAOS_STEP_CONTEXT": "{{inputs.parameters.kaos-context}}"}
     for k, v in want.items():
@@ -87,6 +89,7 @@ def test_serve_env_is_the_follower_interface(serve):
 def test_serve_env_is_only_the_allowlist_and_interface(serve):
     allowed = {"HPC_JOB_NAMESPACE", "WF_NAME", "WF_UID", "STEP_NAME", "NODE_KEY", "IMAGE_REF", "STEP_COMMAND",
                "SLURM_TIME_LIMIT", "HPC_CLASS", "HPC_IDLE_TIMEOUT_MINUTES",
+               "HPC_TIME_LIMIT_SOURCE", "HPC_STEP_CAP_MINUTES", "HPC_LANE",
                "KAOS_STEP_CONTEXT", "HPC_SHARING", "HPC_SCOPE",
                meluxina.KAOS_LIB_SUPPORT_ENV}
     assert set(_env(_tpl(serve))) <= allowed
@@ -106,7 +109,7 @@ def test_serve_keeps_inputs_outputs_deadline_retry_labels(serve):
     new = _tpl(serve)
     assert {p["name"] for p in new["inputs"]["parameters"]} == {
         "step-name", "image", "step-command", "step-kind", "time-limit", "deadline-seconds", "hpc-class",
-        "idle-timeout", "kaos-context"}
+        "idle-timeout", "time-limit-source", "step-cap", "hpc-lane", "kaos-context"}
     assert new["activeDeadlineSeconds"] == "{{inputs.parameters.deadline-seconds}}"
     assert new["retryStrategy"]["retryPolicy"] == "Always" and new["retryStrategy"]["limit"] == "2"
     assert new["retryStrategy"]["expression"] == meluxina.POD_LOSS_RETRY

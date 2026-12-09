@@ -72,6 +72,20 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 		return j
 	}
 
+	// chosen is newJob for a step whose limit and lane the person chose in the run form (D-84).
+	chosen := func(ns string, wall int32, lane string, source string) *hpcv1alpha1.HPCArgoWorkflowJob {
+		seq++
+		j := &hpcv1alpha1.HPCArgoWorkflowJob{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("lane-%d", seq), Namespace: ns},
+			Spec: hpcv1alpha1.HPCArgoWorkflowJobSpec{App: "app", Context: `{"version":1}`, Class: "meluxina-gpu", Image: fmt.Sprintf("reg.example/lane/app%d:v1", seq),
+				WallTimeMinutes: wall, Command: []string{"python", "train.py"}, StepName: "train", Lane: lane, TimeLimitSource: source,
+				Env: []hpcv1alpha1.NameValue{{Name: "KAOS_LIB_SUPPORT", Value: "{}"}}},
+		}
+		withWorkflow(j)
+		Expect(k8sClient.Create(ctx, j)).To(Succeed())
+		return j
+	}
+
 	reconcileOnce := func(j *hpcv1alpha1.HPCArgoWorkflowJob) *hpcv1alpha1.HPCArgoWorkflowJob {
 		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(j)})
 		Expect(err).NotTo(HaveOccurred())
@@ -194,5 +208,140 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 		report(guest, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "5", State: "PENDING", QOS: "test", HostSiteJobID: "6"})
 		reconcileOnce(guest)
 		Expect(reconcileOnce(newJob(ns, 20)).Status.Placement.QOS).To(Equal("test"))
+	})
+
+	// The lane and the time limit from the run form (PRD-HPC-1461 D-84, F-59, AC-107 to AC-110).
+	Describe("a lane and a time limit chosen in the run form", func() {
+		It("should_request_the_run_form_limit_on_the_chosen_lane_and_label_the_source_run_form_AC107", func() {
+			ns := project(user+"-r1", user)
+			got := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted))
+			p := got.Status.Placement
+			Expect(p.TimeLimitMinutes).To(Equal(int32(20)))
+			Expect(p.Source).To(Equal(hpcv1alpha1.PlacementRunForm))
+			Expect(p.QOS).To(Equal("test"))
+			Expect([]string{p.LaneAsked, p.Lane, p.LaneReason}).To(Equal([]string{"test", "test", ""}))
+			Expect(got.Status.Booking.NodeMinutes).To(Equal(int64(20)), "the booking follows the limit: 20 node-minutes")
+			Expect(env(got, user+"-r1-ml")).To(HaveKeyWithValue("HPC_QOS", "test"))
+		})
+
+		It("should_keep_the_learned_or_class_limit_when_no_value_is_given_AC107", func() {
+			ns := project(user+"-r2", user)
+			got := reconcileOnce(chosen(ns, 10080, "", ""))
+			p := got.Status.Placement
+			Expect(p.TimeLimitMinutes).To(Equal(int32(2880)), "the class maximum, as before")
+			Expect(p.Source).To(Equal(hpcv1alpha1.PlacementDeclared))
+			Expect([]string{p.LaneAsked, p.Lane, p.LaneReason}).To(Equal([]string{"", "", ""}))
+		})
+
+		It("should_treat_auto_as_no_choice", func() {
+			ns := project(user+"-r3", user)
+			got := reconcileOnce(chosen(ns, 20, "auto", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Placement.QOS).To(Equal("test"), "Auto picks the first eligible lane")
+			Expect(got.Status.Placement.LaneAsked).To(BeEmpty())
+		})
+
+		It("should_refuse_a_lane_outside_the_candidate_list_AC108", func() {
+			r.LaneCandidates = []lanes.Candidate{candidates[1]} // a production project: no test lane (D-73)
+			ns := project(user+"-r4", user)
+			got := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseRefused))
+			Expect(got.Status.Reason).To(Equal(hpcv1alpha1.ReasonLaneNotAllowed))
+			Expect(got.Status.Message).To(ContainSubstring(`lane "test" is not one this project may use`))
+			Expect(got.Status.Booking).To(BeNil())
+		})
+
+		It("should_refuse_a_lane_the_time_limit_does_not_fit_AC108", func() {
+			ns := project(user+"-r5", user)
+			got := reconcileOnce(chosen(ns, 60, "test", hpcv1alpha1.TimeLimitRunForm)) // test allows 30
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseRefused))
+			Expect(got.Status.Reason).To(Equal(hpcv1alpha1.ReasonLaneNotAllowed))
+			Expect(got.Status.Message).To(ContainSubstring(`lane "test" allows at most 30 min and the step's time limit is 60 min`))
+		})
+
+		It("should_refuse_a_lane_when_no_limit_is_given_and_the_class_maximum_does_not_fit_AC108", func() {
+			ns := project(user+"-r6", user)
+			got := reconcileOnce(chosen(ns, 10080, "dev", "")) // the step would ask 2880 min; dev allows 360
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseRefused))
+			Expect(got.Status.Message).To(ContainSubstring("allows at most 360 min"))
+		})
+
+		It("should_refuse_a_lane_the_class_does_not_allow_AC108", func() {
+			ns := project(user+"-r7", user)
+			site := &hpcv1alpha1.HPCSite{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: user + "-r7-ml", Name: "meluxina"}, site)).To(Succeed())
+			site.Spec.Profile.Classes[0].Lanes = []string{"default", "dev"}
+			Expect(k8sClient.Update(ctx, site)).To(Succeed())
+			got := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseRefused))
+			Expect(got.Status.Message).To(ContainSubstring(`lane "test" is not allowed for class "meluxina-gpu"`))
+		})
+
+		It("should_run_a_step_on_the_class_default_when_that_is_the_chosen_lane", func() {
+			ns := project(user+"-r8", user)
+			got := reconcileOnce(chosen(ns, 20, "default", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted))
+			p := got.Status.Placement
+			Expect([]string{p.QOS, p.LaneAsked, p.Lane, p.LaneReason}).To(Equal([]string{"", "default", "default", ""}))
+		})
+
+		It("should_fall_back_to_auto_and_say_so_when_the_chosen_lane_is_full_AC109", func() {
+			ns := project(user+"-r9", user)
+			Expect(reconcileOnce(newJob(ns, 20)).Status.Placement.QOS).To(Equal("test")) // another job holds the test slot
+			got := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted))
+			p := got.Status.Placement
+			Expect(p.LaneAsked).To(Equal("test"))
+			Expect(p.QOS).To(Equal("dev"), "Auto takes the next eligible lane")
+			Expect(p.Lane).To(Equal("dev"))
+			Expect(p.LaneReason).To(ContainSubstring(`lane "test" is full`))
+			Expect(p.LaneReason).To(ContainSubstring("runs under Auto"))
+		})
+
+		It("should_fall_back_to_the_class_default_when_the_reservation_has_ended_AC109", func() {
+			ns := project(user+"-r10", user)
+			site := &hpcv1alpha1.HPCSite{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: user + "-r10-ml", Name: "meluxina"}, site)).To(Succeed())
+			past := metav1.NewTime(time.Now().Add(-time.Hour))
+			site.Spec.Profile.Reservations[0].EndTime = &past
+			Expect(k8sClient.Update(ctx, site)).To(Succeed())
+			got := reconcileOnce(chosen(ns, 120, "dev", hpcv1alpha1.TimeLimitRunForm))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted), "the lane is valid; only its reservation is gone")
+			p := got.Status.Placement
+			Expect([]string{p.LaneAsked, p.QOS, p.Lane}).To(Equal([]string{"dev", "", "default"}))
+			Expect(p.LaneReason).To(ContainSubstring("no live reservation"))
+		})
+
+		It("should_show_asked_and_used_when_the_site_refuses_the_chosen_lane_AC109", func() {
+			ns := project(user+"-r11", user)
+			refused := reconcileOnce(chosen(ns, 20, "test", hpcv1alpha1.TimeLimitRunForm))
+			Expect(refused.Status.Placement.QOS).To(Equal("test"))
+			report(refused, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "7", State: "PENDING", QOS: "default"})
+			p := reconcileOnce(refused).Status.Placement
+			Expect([]string{p.LaneAsked, p.Lane, p.QOS, p.RefusedQOS}).To(Equal([]string{"test", "default", "default", "test"}))
+			Expect(p.LaneReason).To(ContainSubstring("the site refused lane test"))
+		})
+
+		It("should_lower_a_limit_above_the_class_maximum_and_book_the_lowered_value_AC110", func() {
+			ns := project(user+"-r12", user)
+			got := reconcileOnce(chosen(ns, 4320, "", hpcv1alpha1.TimeLimitRunForm)) // 72 h asked, class maximum 48 h
+			Expect(got.Status.Placement.TimeLimitMinutes).To(Equal(int32(2880)))
+			Expect(got.Status.Booking.NodeMinutes).To(Equal(int64(2880)))
+		})
+
+		It("should_never_learn_from_a_run_form_limit_that_timed_out", func() {
+			ns := project(user+"-r13", user)
+			// Three earlier jobs of the step: two succeeded quickly, the last one timed out. Only a Succeeded run teaches.
+			for range 3 {
+				j := reconcileOnce(chosen(ns, 20, "", hpcv1alpha1.TimeLimitRunForm))
+				start, end := metav1.NewTime(time.Now().Add(-10*time.Minute)), metav1.NewTime(time.Now().Add(-5*time.Minute))
+				report(j, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "TIMEOUT", StartTime: &start, EndTime: &end,
+					Terminal: true, QOS: ""})
+				reconcileOnce(j)
+			}
+			got := reconcileOnce(chosen(ns, 2880, "", ""))
+			Expect(got.Status.Placement.Source).To(Equal(hpcv1alpha1.PlacementDeclared), "three TIMEOUTs are no samples")
+			Expect(got.Status.Placement.Samples).To(BeZero())
+		})
 	})
 })
