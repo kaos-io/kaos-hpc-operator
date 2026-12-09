@@ -184,6 +184,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              lane:
+                description: |-
+                  Lane is the lane (site QoS name) the person who started the run chose for this step in the run form
+                  (PRD-HPC-1461 D-84, F-59). Empty or auto: the controller chooses (D-68). Any other value must be a lane of the
+                  controller's candidate list or the class's own default QoS, and the step's time limit must fit it; else the job
+                  is refused at admission with the reason in status. A chosen lane that is full, refused by the site or whose
+                  reservation has ended falls back to auto, and status.placement says so.
+                pattern: ^(auto|[A-Za-z0-9][A-Za-z0-9_.-]{0,62})$
+                type: string
               nodes:
                 default: 1
                 description: Nodes the job asks for. Only 1 is admitted (D-41, CON-06);
@@ -209,6 +218,15 @@ spec:
                   Without it the job behaves as in phase 0 (observe and admit; the in-pod runner submits).
                 maxLength: 253
                 minLength: 1
+                type: string
+              timeLimitSource:
+                description: |-
+                  TimeLimitSource says who set wallTimeMinutes when it is not the platform's own cap: run-form means the person
+                  who started the run gave this step a time limit in the run form (PRD-HPC-1461 D-84, F-59). The controller then
+                  asks the site for that limit (still bounded by the class's and the site's maximum) instead of the learned one,
+                  and status.placement.source says so. Empty: wallTimeMinutes is the platform's cap.
+                enum:
+                - run-form
                 type: string
               wallTimeMinutes:
                 description: |-
@@ -500,6 +518,21 @@ spec:
                   Placement is the time limit chosen for the current attempt, set when it is admitted. Absent
                   on jobs admitted before the field existed: the spec's wallTimeMinutes applies.
                 properties:
+                  lane:
+                    description: |-
+                      Lane is the lane the attempt was placed in, by name (the class's own default QoS name when no lane was
+                      used), set when a lane was asked for. It follows what the runner submitted with, as QOS does.
+                    type: string
+                  laneAsked:
+                    description: |-
+                      LaneAsked is the lane the person chose in the run form (spec.lane), when it is not auto. Absent: the
+                      controller chose (D-68). Set together with Lane and, when they differ, LaneReason (PRD-HPC-1461 D-84, F-59).
+                    type: string
+                  laneReason:
+                    description: |-
+                      LaneReason says why Lane is not LaneAsked: the lane was full, its reservation had ended, or the site refused
+                      it, so the step ran under auto (D-84: "asked for dev, ran on default"). Empty when they are the same.
+                    type: string
                   qos:
                     description: |-
                       QOS is the lane (site QoS) the attempt was placed in (PRD-HPC-1461 D-68, F-42). Empty: the
@@ -589,6 +622,7 @@ spec:
                     - declared
                     - learned
                     - timeout-retry
+                    - run-form
                     type: string
                   timeLimitMinutes:
                     description: TimeLimitMinutes is the limit the booking and the

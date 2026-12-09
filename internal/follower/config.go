@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -35,10 +36,15 @@ type Config struct {
 	Image           string // IMAGE_REF
 	Command         []string
 	WallTimeMinutes int32 // SLURM_TIME_LIMIT: the platform's cap on the step's total time (D-75)
-	Class           string
-	Context         string // KAOS_STEP_CONTEXT: the step context in wire form, carried into the job unchanged
-	App             string // the context's app
-	Kind            string // the context's kind: the job's step-kind label
+	// TimeLimitSource is HPC_TIME_LIMIT_SOURCE: "run-form" when WallTimeMinutes is a limit the person who started the
+	// run gave this step (PRD-HPC-1461 D-84), else empty (the platform's cap).
+	TimeLimitSource string
+	// Lane is HPC_LANE: the lane the person chose in the run form, empty or auto = the controller chooses.
+	Lane    string
+	Class   string
+	Context string // KAOS_STEP_CONTEXT: the step context in wire form, carried into the job unchanged
+	App     string // the context's app
+	Kind    string // the context's kind: the job's step-kind label
 	// Inputs are the datasets the job stages: the context's ledger reads and every dataset a needed step wrote.
 	Inputs      []hpcv1alpha1.StepInput
 	Scope       string // HPC_SCOPE: set means node sharing
@@ -77,7 +83,35 @@ func ConfigFromEnv(get func(string) string) (Config, error) {
 	if err != nil || wall < 1 {
 		return c, fmt.Errorf("SLURM_TIME_LIMIT must be a positive number of minutes, got %q", get("SLURM_TIME_LIMIT"))
 	}
+	// The limit is never above the project's cap on a step (HPC_STEP_CAP_MINUTES, the engine's stepCapMinutes): the
+	// engine already takes the lower of the run form's value and the cap; a follower started by hand cannot exceed it.
+	if raw := get("HPC_STEP_CAP_MINUTES"); raw != "" {
+		cap, err := strconv.Atoi(raw)
+		if err != nil || cap < 1 {
+			return c, fmt.Errorf("HPC_STEP_CAP_MINUTES must be a positive number of minutes, got %q", raw)
+		}
+		wall = min(wall, cap)
+	}
+	if wall > math.MaxInt32 {
+		return c, fmt.Errorf("SLURM_TIME_LIMIT %q is too large", get("SLURM_TIME_LIMIT"))
+	}
 	c.WallTimeMinutes = int32(wall)
+	switch src := get("HPC_TIME_LIMIT_SOURCE"); src {
+	case "", hpcv1alpha1.TimeLimitRunForm:
+		c.TimeLimitSource = src
+	default:
+		return c, fmt.Errorf("HPC_TIME_LIMIT_SOURCE must be empty or %q, got %q", hpcv1alpha1.TimeLimitRunForm, src)
+	}
+	// A limit from the run form is clamped to the cap, so the cap must be given: the controller does not know it.
+	if c.TimeLimitSource == hpcv1alpha1.TimeLimitRunForm && get("HPC_STEP_CAP_MINUTES") == "" {
+		return c, fmt.Errorf("HPC_STEP_CAP_MINUTES is required when HPC_TIME_LIMIT_SOURCE is %q", hpcv1alpha1.TimeLimitRunForm)
+	}
+	if lane := get("HPC_LANE"); lane != "" {
+		if !laneName.MatchString(lane) {
+			return c, fmt.Errorf("HPC_LANE must be auto or a lane name (letters, digits, - _ .), got %q", lane)
+		}
+		c.Lane = lane
+	}
 	if raw := get("HPC_IDLE_TIMEOUT_MINUTES"); raw != "" {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
@@ -106,6 +140,9 @@ func Cost(wire string) int {
 	}
 	return len(b) - 2
 }
+
+// laneName is the form of spec.lane: auto, or the name of a site QoS.
+var laneName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 
 var (
 	inputName   = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_-]*[A-Za-z0-9])?$`) // at most 40, below
@@ -230,6 +267,10 @@ func (c Config) Job() *hpcv1alpha1.HPCArgoWorkflowJob {
 		Workflow: &hpcv1alpha1.WorkflowRef{Name: c.WorkflowName, UID: c.WorkflowUID}, Env: c.Env,
 	}
 	spec.IdleTimeoutMinutes = c.IdleTimeout
+	spec.TimeLimitSource = c.TimeLimitSource
+	if c.Lane != "" && c.Lane != hpcv1alpha1.LaneAuto {
+		spec.Lane = c.Lane
+	}
 	if c.Scope != "" {
 		spec.Sharing = &hpcv1alpha1.Sharing{Scope: c.Scope}
 	}

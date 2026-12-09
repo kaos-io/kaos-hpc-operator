@@ -71,33 +71,86 @@ func Choose(candidates []Candidate, req Request) (Lane, bool) {
 
 // eligible applies the four rules of D-68/D-69 to one candidate.
 func eligible(c Candidate, req Request) (Lane, bool) {
+	if unfit(c, req) != "" {
+		return Lane{}, false
+	}
+	l, why := available(c, req)
+	return l, why == ""
+}
+
+// unfit says why a candidate can never serve the request, whatever the site's load: the class may not use it,
+// the site has no such QoS, it can be pre-empted, or the limit does not fit its maximum time (rules a and b). Empty
+// when the lane can serve it. These are the reasons a lane the person chose is refused at admission (D-84).
+func unfit(c Candidate, req Request) string {
 	// (a) the class may use the QoS, and the account has it.
 	if len(req.Class.Lanes) > 0 && !slices.Contains(req.Class.Lanes, c.QOS) {
-		return Lane{}, false
+		return fmt.Sprintf("lane %q is not allowed for class %q", c.QOS, req.Class.Name)
 	}
 	idx := slices.IndexFunc(req.Profile.QOS, func(q hpcv1alpha1.SiteQOS) bool { return q.Name == c.QOS })
 	if idx < 0 {
-		return Lane{}, false
+		return fmt.Sprintf("the site has no lane %q", c.QOS)
 	}
 	q := req.Profile.QOS[idx]
 	// A preemptible lane is never used: a preempted host takes its guests down with it.
 	if slices.ContainsFunc(req.Profile.QOS, func(o hpcv1alpha1.SiteQOS) bool { return slices.Contains(o.Preempts, c.QOS) }) {
-		return Lane{}, false
+		return fmt.Sprintf("lane %q can be pre-empted by another lane", c.QOS)
 	}
 	// (b) the limit fits the lane (0 = the site reports no limit).
 	if q.MaxWallTimeMinutes > 0 && req.LimitMinutes > q.MaxWallTimeMinutes {
-		return Lane{}, false
+		return fmt.Sprintf("lane %q allows at most %d min and the step's time limit is %d min",
+			c.QOS, q.MaxWallTimeMinutes, req.LimitMinutes)
 	}
+	return ""
+}
+
+// available applies the rules that depend on the moment (c, d) to a candidate that is fit: the lane, or why it
+// cannot be used now (its reservation is missing or ended, or its one-job slot is held). A lane that is not
+// available now is not an error: the step runs under Auto and says so (D-84).
+func available(c Candidate, req Request) (Lane, string) {
 	// (c) a reservation lane needs a live reservation of the class's partition.
 	reservation, ok := reservationFor(c, req)
 	if !ok {
-		return Lane{}, false
+		return Lane{}, fmt.Sprintf("lane %q has no live reservation for partition %q (it ended or is not listed)",
+			c.QOS, req.Class.Partition)
 	}
 	// (d) the lane's per-user job limit is not used up (0 = unlimited).
-	if q.MaxJobsPerUser > 0 && req.InUse != nil && req.InUse(c.QOS) >= q.MaxJobsPerUser {
-		return Lane{}, false
+	idx := slices.IndexFunc(req.Profile.QOS, func(q hpcv1alpha1.SiteQOS) bool { return q.Name == c.QOS })
+	if q := req.Profile.QOS[idx]; q.MaxJobsPerUser > 0 && req.InUse != nil && req.InUse(c.QOS) >= q.MaxJobsPerUser {
+		return Lane{}, fmt.Sprintf("lane %q is full: it allows %d job(s) per user and they are taken", c.QOS, q.MaxJobsPerUser)
 	}
-	return Lane{QOS: c.QOS, Reservation: reservation}, true
+	return Lane{QOS: c.QOS, Reservation: reservation}, ""
+}
+
+// Find returns the candidate named qos.
+func Find(candidates []Candidate, qos string) (Candidate, bool) {
+	i := slices.IndexFunc(candidates, func(c Candidate) bool { return c.QOS == qos })
+	if i < 0 {
+		return Candidate{}, false
+	}
+	return candidates[i], true
+}
+
+// Refusal says why the lane the person chose, qos, can never serve the request: it is not a candidate, or it is
+// unfit (see unfit). Empty when it can. The caller has already ruled out the class's own default QoS (D-84).
+func Refusal(candidates []Candidate, qos string, req Request) string {
+	c, ok := Find(candidates, qos)
+	if !ok {
+		return fmt.Sprintf("lane %q is not one this project may use", qos)
+	}
+	return unfit(c, req)
+}
+
+// Try returns the lane the person chose when it can be used now, else the reason it cannot: it does not fit the
+// request (a later attempt asks for more time than its maximum), it is full, or it has no live reservation.
+func Try(candidates []Candidate, qos string, req Request) (Lane, string) {
+	c, ok := Find(candidates, qos)
+	if !ok {
+		return Lane{}, fmt.Sprintf("lane %q is not one this project may use", qos)
+	}
+	if why := unfit(c, req); why != "" {
+		return Lane{}, why
+	}
+	return available(c, req)
 }
 
 // reservationFor resolves the candidate's reservation for the class's partition: ("", true) when

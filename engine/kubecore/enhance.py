@@ -89,12 +89,15 @@ from kubecore.run_settings import (
     calls,
     class_field,
     DEFAULT_PARALLEL,
+    LANE_AUTO,
     combinations,
+    lane_field,
     matrix_field,
     matrix_setting,
     parallel_field,
     promote_field,
     step_cap_minutes,
+    walltime_field,
 )
 from kubecore.resilience import enhance_resilience, shared_templates, write_helper_configmap
 from kubecore.step_contract import (
@@ -846,6 +849,19 @@ def enhance_run_form(spec: dict, steps: list, offers: dict, ctx: dict) -> None:
     hpc = [c["name"] for c in hpc_classes(ctx)]
     if hpc:
         args.extend(["--hpc-classes", ",".join(hpc)])
+    # A step offered an HPC class gets two fields of its own (PRD-HPC-1461 D-84): a time limit, empty by default (the
+    # platform's own limit), and a lane, auto by default. Pipeline code sets neither. The HPC variant of the step reads
+    # them (meluxina.time_arguments); compose checks the values before any step starts.
+    for name, offer in chosen.items():
+        if set(hpc) & set(offer["offered"]):
+            field(walltime_field(name), "",
+                  f"Optional. The time limit of the '{name}' step on HPC (Slurm), such as 90, 90m or 2h. Empty: the platform's "
+                  f"limit, or the one it has learned for the step. A value is never above the project's cap or the machine "
+                  f"class's maximum. A step stopped at its limit loses its work unless it saves progress.", "--walltime", name)
+            field(lane_field(name), LANE_AUTO,
+                  f"The lane of the '{name}' step on HPC (Slurm): auto lets the platform choose; a lane name asks for that "
+                  f"lane when the project may use it and the time limit fits it. A lane that is full runs the step under auto.",
+                  "--lane", name)
     for name, value, description in (
             (REUSE_FIELD, "", "Optional. The name of an earlier run of this app. Steps before the step below are not run again; "
                               "their results and outputs are taken from that run. Leave empty for a normal run."),
@@ -1446,9 +1462,9 @@ def enhance_compose_class(spec: dict, steps: list, ctx: dict) -> None:
     parameters[:] = [p for p in parameters if p["name"] != field]
 
 
-ROLES = ("info", "experiment", "setting", "input", "class", "matrix",
+ROLES = ("info", "experiment", "setting", "input", "class", "walltime", "lane", "matrix",
          "parallel", "reuse", "start", "target", "promote", "advanced", "platform")
-STEP_ROLES = ("class", "matrix", "parallel")    # the per-step fields, in form order
+STEP_ROLES = ("class", "walltime", "lane", "matrix", "parallel")    # the per-step fields, in form order
 
 
 def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:

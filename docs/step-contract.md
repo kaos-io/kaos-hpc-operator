@@ -98,7 +98,13 @@ the comment lines directly above it with no blank line between; with no comment 
 platform's own compose step has no class field (it runs on the default class, fixed in the template) and the platform
 endpoints are not form fields.
 
-**Time and checkpoints are the platform's.** The run form has no time or checkpoint field, and a step declares
+**Time and checkpoints are the platform's; the person starting a run may lower the time and choose the lane of an
+HPC step (PRD-HPC-1461 D-84, F-59).** A step offered an HPC class has two run form fields, `<step>-walltime` (empty,
+or `90`, `90m`, `2h`: minutes, at most 43200) and `<step>-lane` (`auto`, the default, or the name of a lane). The HPC
+variant's `time-limit` is the lower of the value and the project's cap (empty: the cap, as before) and
+`time-limit-source` is `run-form` when a value is set; compose refuses a malformed value before any step starts; the
+controller refuses a lane the step may not use and falls back to Auto for a lane that is full (`status.placement`
+shows `laneAsked`, `lane` and `laneReason`). There is no checkpoint field, and a step declares
 neither (`walltime=`, `resumable=` and `checkpoint_every=` are refused). The platform's cap, `stepCapMinutes` of the
 pipeline context (default 7 days, 10080 minutes), ends every step of the developer's pipeline: on a cluster machine it is the
 pod's deadline, on an HPC class it is the `time-limit` (minutes) of the step's job. A deadline is final and is not retried.

@@ -1,8 +1,9 @@
 """What the run form says about a step besides the app's config (docs/step-contract.md, "The run form").
 
 The form has, for each dataset a step produces, `promote-<name>`, and for every step the
-class it runs on, `<step>-class`. It has no field about time: the platform sets the time of a step. The
-enhancer adds the fields and hands every value to compose as an argument; compose refuses a wrong one before any step starts and writes the numbers the steps need as one
+class it runs on, `<step>-class`. The platform sets the time of a step (the project's cap); the person starting a
+run may give each HPC step a lower time limit, `<step>-walltime`, and a lane, `<step>-lane` (PRD-HPC-1461 D-84).
+Pipeline code never sets either. The enhancer adds the fields and hands every value to compose as an argument; compose refuses a wrong one before any step starts and writes the numbers the steps need as one
 output, `kaos-run-settings`, which the DAG reads. Nothing here needs more than the standard library: compose
 imports it in an image without the render libraries.
 """
@@ -25,6 +26,72 @@ def step_cap_minutes(ctx: dict) -> int:
     if isinstance(cap, bool) or not isinstance(cap, int) or cap <= 0:
         raise ValueError("pipeline context stepCapMinutes=%r: expected a whole number of minutes above zero" % (cap,))
     return cap
+
+
+def walltime_field(step: str) -> str:
+    """The run form's time limit of an HPC step: empty (the platform's own limit), or minutes with an optional
+    unit, `90`, `90m`, `2h`. The role name `walltime` is the one the run form's chart already knows."""
+    return f"{step}-walltime"
+
+
+def lane_field(step: str) -> str:
+    """The run form's lane of an HPC step: `auto` (the controller chooses) or the name of a lane (a site QoS)."""
+    return f"{step}-lane"
+
+
+LANE_AUTO = "auto"
+WALLTIME_MAX_MINUTES = 43200     # 30 days, the form's own maximum
+_WALLTIME = re.compile(r"^([1-9][0-9]{0,5})([mh]?)$")
+_LANE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+# The same shapes as the workflow engine's expression below reads them; keep the two in step.
+_WALLTIME_MINUTES = "^[1-9][0-9]{0,5}m?$"
+_WALLTIME_HOURS = "^[1-9][0-9]{0,5}h$"
+
+
+def walltime_minutes(value: str) -> int:
+    """The minutes of a run form time limit: 0 for none (empty). Raises ValueError for anything else than
+    `<n>`, `<n>m` or `<n>h` with n from 1, and for more than the form's maximum."""
+    if value == "":
+        return 0
+    found = _WALLTIME.match(value)
+    if not found:
+        raise ValueError("expected a number of minutes with an optional m or h, such as 90, 90m or 2h")
+    minutes = int(found.group(1)) * (60 if found.group(2) == "h" else 1)
+    if minutes > WALLTIME_MAX_MINUTES:
+        raise ValueError(f"at most {WALLTIME_MAX_MINUTES} minutes (30 days)")
+    return minutes
+
+
+def walltime_problem(field: str, value: str) -> str:
+    try:
+        walltime_minutes(value)
+    except ValueError as exc:
+        return f"{field} is {value!r}: {exc}. Leave it empty to keep the platform's limit."
+    return ""
+
+
+def lane_problem(field: str, value: str) -> str:
+    if value in ("", LANE_AUTO) or _LANE.match(value):  # empty is auto: a form left blank must not fail the run
+        return ""
+    return f"{field} is {value!r}. Choose auto or the name of a lane (letters, digits, dash, underscore, dot)."
+
+
+def walltime_expression(step: str, cap: int) -> str:
+    """The workflow expression for the time limit of the step's HPC job in minutes: the run form's value when it is
+    set, never above the project's cap `cap`; the cap when the value is empty (what a run without a value gets)."""
+    w = "workflow.parameters['%s']" % walltime_field(step)
+    return "{{=string(%s > 0 ? min(%s, %d) : %d)}}" % (_walltime_minutes_expr(w), _walltime_minutes_expr(w), cap, cap)
+
+
+def walltime_source_expression(step: str) -> str:
+    """`run-form` when the run form gave the step a time limit, else empty: the controller then labels the limit's source."""
+    w = "workflow.parameters['%s']" % walltime_field(step)
+    return "{{=%s > 0 ? '%s' : ''}}" % (_walltime_minutes_expr(w), "run-form")
+
+
+def _walltime_minutes_expr(w: str) -> str:
+    return ("(%s matches '%s' ? int(trimSuffix(%s, 'm')) : %s matches '%s' ? int(trimSuffix(%s, 'h')) * 60 : 0)"
+            % (w, _WALLTIME_MINUTES, w, w, _WALLTIME_HOURS, w))
 
 
 def promote_field(dataset: str) -> str:

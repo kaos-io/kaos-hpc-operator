@@ -162,6 +162,9 @@ KNOWN_REFERENCES = {
     "inputs.parameters.step-command", "inputs.parameters.step-kind", "inputs.parameters.time-limit",
     "inputs.parameters.deadline-seconds", "inputs.parameters.hpc-class",
     "inputs.parameters.idle-timeout",
+    # the run form's time limit and lane of an HPC step, and the project's cap (PRD-HPC-1461 D-84): a short
+    # value, checked by compose before any step starts
+    "inputs.parameters.time-limit-source", "inputs.parameters.step-cap", "inputs.parameters.hpc-lane",
 }
 
 

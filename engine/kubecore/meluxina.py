@@ -33,7 +33,15 @@ import re
 
 from kubecore.kaos_lib_support import ENV as KAOS_LIB_SUPPORT_ENV
 from kubecore.kaos_lib_support import support_value
-from kubecore.run_settings import in_fan_template, step_cap_minutes
+from kubecore.run_settings import (
+    LANE_AUTO,
+    in_fan_template,
+    lane_field,
+    step_cap_minutes,
+    walltime_expression,
+    walltime_field,
+    walltime_source_expression,
+)
 from kubecore.step_contract import (
     CLUSTER_ONLY_KINDS,
     DATASET_PRODUCER_LABEL,
@@ -141,6 +149,11 @@ def follower_template(ctx: dict, tpl: dict, fanned: bool = False) -> dict:
         {"name": "IMAGE_REF", "value": "{{inputs.parameters.image}}"},
         {"name": "STEP_COMMAND", "value": "{{inputs.parameters.step-command}}"},
         {"name": "SLURM_TIME_LIMIT", "value": "{{inputs.parameters.time-limit}}"},
+        # The run form's time limit and lane for this step (D-84): where the limit came from ("run-form" or empty),
+        # the project's cap the follower holds the limit to, and the lane ("auto" = the controller chooses).
+        {"name": "HPC_TIME_LIMIT_SOURCE", "value": "{{inputs.parameters.time-limit-source}}"},
+        {"name": "HPC_STEP_CAP_MINUTES", "value": "{{inputs.parameters.step-cap}}"},
+        {"name": "HPC_LANE", "value": "{{inputs.parameters.hpc-lane}}"},
         {"name": "HPC_CLASS", "value": "{{inputs.parameters.hpc-class}}"},
         # step(idle_timeout=...): minutes, "0" = off, "" = the platform's 20 (D-72); the follower copies it
         # to the job's idleTimeoutMinutes. The same annotation drives the in-cluster idle watchdog.
@@ -216,6 +229,21 @@ def _when_expr(when: str) -> str:
     return w[3:-2].strip() if w else ""
 
 
+def time_arguments(spec: dict, step: str, cap: int) -> list:
+    """The twin's arguments about time and lane (PRD-HPC-1461 D-84): the time limit (the run form's value for the
+    step, never above the project's cap `cap`; the cap when it has none), where that limit came from, the lane the
+    form chose (auto when none), and the cap itself, which the follower enforces again. A step the form offers
+    neither field (no HPC class was offered) gets the cap and auto."""
+    names = {p["name"] for p in spec["arguments"]["parameters"]}
+    timed = walltime_field(step) in names
+    return [
+        {"name": "time-limit", "value": walltime_expression(step, cap) if timed else str(cap)},
+        {"name": "time-limit-source", "value": walltime_source_expression(step) if timed else ""},
+        {"name": "step-cap", "value": str(cap)},
+        {"name": "hpc-lane", "value": "{{workflow.parameters.%s}}" % lane_field(step) if lane_field(step) in names else LANE_AUTO},
+    ]
+
+
 def enhance_matrix_hpc(spec: dict, ctx: dict, steps: list, by_tpl: dict, prefix: str) -> list:
     """The HPC variant of each matrix step's items. A matrix step is one task that calls the template
     `kaos-matrix-<step>`, which runs the step once for each item; its HPC variant is a second step beside the
@@ -249,7 +277,7 @@ def enhance_matrix_hpc(spec: dict, ctx: dict, steps: list, by_tpl: dict, prefix:
                  else container.get("image", "")},
                 {"name": "step-command", "value": json.dumps(command, separators=(",", ":"))},
                 {"name": "step-kind", "value": ((step.get("metadata") or {}).get("labels") or {}).get(STEP_KIND_LABEL, "")},
-                {"name": "time-limit", "value": str(cap)},
+                *time_arguments(spec, name, cap),
                 {"name": "deadline-seconds", "value": str(twin_deadline_seconds(cap))},
                 {"name": "idle-timeout", "value": step_idle_timeout(step)},
                 {"name": "hpc-class", "value": "{{workflow.parameters.%s-class}}" % name},
@@ -331,7 +359,7 @@ def enhance_hpc(spec: dict, ctx: dict, steps: list, gpu_step_names: set) -> None
                 {"name": "step-command", "value": json.dumps(cmd, separators=(",", ":"))},
                 {"name": "step-kind", "value": ((step.get("metadata") or {}).get("labels") or {}).get(STEP_KIND_LABEL, "")},
                 # The platform's cap on the step's total time; the controller sets each job's limit from it.
-                {"name": "time-limit", "value": str(cap)},
+                *time_arguments(spec, step["name"], cap),
                 {"name": "deadline-seconds", "value": str(twin_deadline_seconds(cap))},
                 {"name": "idle-timeout", "value": step_idle_timeout(step)},
                 {"name": "hpc-class", "value": "{{workflow.parameters.%s-class}}" % step["name"]},
@@ -404,6 +432,8 @@ def enhance_hpc(spec: dict, ctx: dict, steps: list, gpu_step_names: set) -> None
             {"name": "time-limit"}, {"name": "deadline-seconds"},
             {"name": "hpc-class"},
             {"name": "idle-timeout", "value": ""},
+            {"name": "time-limit-source", "value": ""}, {"name": "step-cap", "value": ""},
+            {"name": "hpc-lane", "value": LANE_AUTO},
             *([{"name": "node-suffix", "value": ""}, {"name": ITEMS_PARAM, "value": ""}] if matrix_routed else []),
             {"name": CONTEXT_PARAM}]},
         # Per-step: the backstop of twin_deadline_seconds. Argo resolves the parameter here.

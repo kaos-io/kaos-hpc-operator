@@ -85,6 +85,12 @@ func (r *HPCArgoWorkflowJobReconciler) placementUncapped(ctx context.Context, jo
 	if job.Spec.StepName == "" {
 		return &hpcv1alpha1.Placement{TimeLimitMinutes: caps.Spec, Source: hpcv1alpha1.PlacementDeclared}, nil
 	}
+	if job.Spec.TimeLimitSource == hpcv1alpha1.TimeLimitRunForm {
+		// The person who started the run gave this step its time limit (D-84): the job asks the site for it, within
+		// the class's and the site's maximum, and nothing learned replaces it. A TIMEOUT under it is the person's
+		// limit reached: no retry, and never a learning sample (samplesOf takes Succeeded runs only).
+		return &hpcv1alpha1.Placement{TimeLimitMinutes: caps.Lowest(), Source: hpcv1alpha1.PlacementRunForm, Resumable: rs}, nil
+	}
 	history, err := r.historyOf(ctx, job)
 	if err != nil {
 		return nil, err
@@ -188,20 +194,83 @@ func (r *HPCArgoWorkflowJobReconciler) laneFor(ctx context.Context, job *hpcv1al
 	site *hpcv1alpha1.HPCSite, pl *hpcv1alpha1.Placement, limit int32) (*hpcv1alpha1.Placement, error) {
 	out := *pl
 	out.QOS, out.Reservation = "", ""
+	out.LaneAsked, out.Lane, out.LaneReason = "", "", ""
+	asked := askedLane(job)
 	class, ok := admission.ClassOf(site, job.Spec.Class)
+	if asked != "" && ok {
+		// Until a lane is placed the step runs on the class default; every path below that places one says so.
+		out.LaneAsked, out.Lane = asked, classDefaultLane(class)
+	}
+	if ok && asked != "" && asked == classDefaultLane(class) {
+		return &out, nil // the class's own QoS, chosen on purpose: no lane of the candidate list
+	}
 	if len(r.LaneCandidates) == 0 || job.Spec.StepName == "" || !ok {
+		if asked != "" && ok {
+			out.LaneReason = "the controller places no lanes for this step; it runs on the class default"
+		}
 		return &out, nil
 	}
 	inUse, err := r.laneUse(ctx, job, site)
 	if err != nil {
 		return nil, err
 	}
-	lane, found := lanes.Choose(r.LaneCandidates, lanes.Request{Class: class, Profile: site.Spec.Profile,
-		LimitMinutes: limit, Now: r.now(), InUse: inUse})
+	req := lanes.Request{Class: class, Profile: site.Spec.Profile, LimitMinutes: limit, Now: r.now(), InUse: inUse}
+	if asked != "" {
+		// The chosen lane is tried first (D-84). Admission has already refused one that can never serve the step, so
+		// what stops it here is the moment: its slot is held or its reservation ended. The step then runs under Auto.
+		lane, why := lanes.Try(r.LaneCandidates, asked, req)
+		if why == "" {
+			out.QOS, out.Reservation, out.Lane = lane.QOS, lane.Reservation, lane.QOS
+			return &out, nil
+		}
+		out.LaneReason = why + "; the step runs under Auto"
+	}
+	lane, found := lanes.Choose(r.LaneCandidates, req)
 	if found {
 		out.QOS, out.Reservation = lane.QOS, lane.Reservation
+		if asked != "" {
+			out.Lane = lane.QOS
+		}
 	}
 	return &out, nil
+}
+
+// askedLane is the lane the person chose in the run form: empty when it is left to the controller (auto).
+func askedLane(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
+	if l := job.Spec.Lane; l != "" && !strings.EqualFold(l, hpcv1alpha1.LaneAuto) {
+		return l
+	}
+	return ""
+}
+
+// classDefaultLane names the class's own QoS: the lane a step has when it asks for none.
+func classDefaultLane(class hpcv1alpha1.SiteClass) string {
+	if class.QOS != "" {
+		return class.QOS
+	}
+	return defaultQOS
+}
+
+// laneRefusal says why the lane the person chose can never serve the step, or "" (PRD-HPC-1461 D-84, AC-108). It
+// applies to a request that came from anywhere, the console or a hand-made job: the controller, not the form,
+// enforces the choice. A lane outside the candidate list (so `test` on a project whose list has none), one the
+// class or the site's profile does not offer, a preemptible one, and one whose maximum time the step's limit
+// exceeds are refused. A lane that is only full or whose reservation ended is not: that falls back to Auto.
+func (r *HPCArgoWorkflowJobReconciler) laneRefusal(job *hpcv1alpha1.HPCArgoWorkflowJob, site *hpcv1alpha1.HPCSite,
+	limit int32) string {
+	asked := askedLane(job)
+	class, ok := admission.ClassOf(site, job.Spec.Class)
+	if asked == "" || !ok || asked == classDefaultLane(class) {
+		return ""
+	}
+	if job.Spec.StepName == "" {
+		return "lane " + strconv.Quote(asked) + " can be chosen only for a step of a pipeline; choose Auto"
+	}
+	why := lanes.Refusal(r.LaneCandidates, asked, lanes.Request{Class: class, Profile: site.Spec.Profile, LimitMinutes: limit})
+	if why == "" {
+		return ""
+	}
+	return why + "; choose Auto or a lane this step may use, with a time limit that fits it"
 }
 
 // identityOf names the site user a job runs as: lanes' per-user limits are per site user (D-69).
@@ -302,6 +371,14 @@ func (r *HPCArgoWorkflowJobReconciler) reflectLane(ctx context.Context, job *hpc
 	job.Status.Placement = p.DeepCopy()
 	job.Status.Placement.RefusedQOS = p.QOS
 	job.Status.Placement.QOS, job.Status.Placement.Reservation = run.QOS, run.Reservation
+	if p.LaneAsked != "" {
+		job.Status.Placement.Lane = run.QOS
+		refused := "the site refused lane " + p.QOS + "; the step ran on QoS " + run.QOS
+		if p.LaneReason != "" {
+			refused = p.LaneReason + "; then " + refused
+		}
+		job.Status.Placement.LaneReason = refused
+	}
 	if err := r.Status().Patch(ctx, job, client.MergeFrom(orig)); err != nil {
 		return err
 	}

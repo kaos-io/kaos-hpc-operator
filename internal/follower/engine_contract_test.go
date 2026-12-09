@@ -29,6 +29,10 @@ var engineGoldenArgoValues = map[string]string{
 	"inputs.parameters.resumable-lead": "10",
 	"inputs.parameters.resumable":      "auto",
 	"inputs.parameters.idle-timeout":   "40",
+	// The run form's limit source, lane and the project's cap (D-84).
+	"inputs.parameters.time-limit-source": "run-form",
+	"inputs.parameters.hpc-lane":          "dev",
+	"inputs.parameters.step-cap":          "600",
 	// The step context as the workflow assembles it, and the step's kind (the follower pod's own label).
 	"inputs.parameters.kaos-context": engineGoldenContext,
 	"inputs.parameters.step-kind":    testKind,
@@ -115,6 +119,9 @@ func TestEngineGoldenIsAValidFollowerEnvironment(t *testing.T) {
 	if cfg.StepName != "train" || cfg.Class != "meluxina-gpu" || cfg.WallTimeMinutes != 90 {
 		t.Errorf("fields did not come through: %+v", cfg)
 	}
+	if cfg.Lane != "dev" || cfg.TimeLimitSource != "run-form" {
+		t.Errorf("the run form's lane and limit source did not come through: %+v", cfg)
+	}
 	if cfg.IdleTimeout == nil || *cfg.IdleTimeout != 40 {
 		t.Errorf("HPC_IDLE_TIMEOUT_MINUTES did not come through: %v", cfg.IdleTimeout)
 	}
@@ -148,6 +155,8 @@ func TestEngineGoldenSetsNoVariableTheFollowerIgnores(t *testing.T) {
 		"HPC_JOB_NAMESPACE": true, "WF_NAME": true, "WF_UID": true, "STEP_NAME": true, "NODE_KEY": true,
 		"IMAGE_REF": true, "HPC_CLASS": true, "KAOS_STEP_CONTEXT": true, "HPC_SCOPE": true, "STEP_COMMAND": true,
 		"SLURM_TIME_LIMIT": true, "HPC_IDLE_TIMEOUT_MINUTES": true, "HPC_SHARING": true,
+		// The run form's lane and time limit (PRD-HPC-1461 D-84) and the project's cap on a step.
+		"HPC_LANE": true, "HPC_TIME_LIMIT_SOURCE": true, "HPC_STEP_CAP_MINUTES": true,
 		// Sent by an engine from before D-75, tolerated and ignored.
 		"HPC_RESUMABLE_LEAD": true, "HPC_RESUMABLE": true, "HPC_MAX_CONTINUATIONS": true,
 	}

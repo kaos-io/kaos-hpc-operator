@@ -107,7 +107,8 @@ func guestLimit(remaining, limit, lead int32) (int32, bool) {
 func (r *HPCArgoWorkflowJobReconciler) withShare(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob,
 	site *hpcv1alpha1.HPCSite, pl *hpcv1alpha1.Placement) (*hpcv1alpha1.Placement, error) {
 	class, ok := shareableClass(job, site)
-	if !ok {
+	// A step whose lane the person chose keeps it: it does not ride on another step's node, and so never loses it.
+	if !ok || askedLane(job) != "" {
 		out := *pl
 		out.Share = nil
 		return r.withLane(ctx, job, site, &out)
