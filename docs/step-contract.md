@@ -386,7 +386,7 @@ kaos-lib (PRD 2777 AC-26). These are the only entries with `repo` `mlflow`, and 
 | registered a model | in `writes` | `models:/<name>/<version>` | `model` | the version |
 | loaded a registered model | in `reads` | the `models:/` URI it asked for; `ref` is the same URI, `owner` is `null` | | the version, the last part of the URI, or the whole URI for an alias |
 
-For these `repo` is `mlflow`, `name` and `commit` are non-empty text without whitespace of at most 256 characters, and the
+For these `repo` is `mlflow`, `name` and `commit` are non-empty text of at most 1024 characters without control characters (a registered model's name may hold spaces), and the
 rules above (a name of lowercase letters, a 64-hex commit, `dataset-` and `outputs-` repositories) do not apply. An entry with `repo` `mlflow` of
 any other shape is refused.
 

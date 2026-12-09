@@ -121,10 +121,10 @@ def _fields(entry, required, optional):
 
 
 MLFLOW_REPO = 'mlflow'    # the repo of a model entry kaos-lib adds for a model MLflow logged, registered or loaded
-MLFLOW_MAX = 256
-_MODEL_URI = re.compile(r'^models:/\S+$')               # a registered or logged model, or one that was loaded
-_MODEL_WRITE_URI = re.compile(r'^(models|runs):/\S+$')   # a logged model has the URI MLflow returned (models:/m-<id>, or runs:/...)
-_MLFLOW_COMMIT = re.compile(r'^\S+$')                   # a run id, a model id, a version, or the last part of the URI
+MLFLOW_MAX = 1024
+_MODEL_URI = re.compile(r'^models:/[^\x00-\x1f\x7f]+$')               # a registered or logged model, or one that was loaded
+_MODEL_WRITE_URI = re.compile(r'^(models|runs):/[^\x00-\x1f\x7f]+$')   # a logged model has the URI MLflow returned (models:/m-<id>, or runs:/...)
+_MLFLOW_COMMIT = re.compile(r'^[^\x00-\x1f\x7f]+$')                   # a run id, a model id, a version, or the last part of the URI (a name may hold spaces, never a control character)
 
 
 def _bad_mlflow_read(e):

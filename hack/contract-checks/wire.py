@@ -123,8 +123,8 @@ READ_FIELDS = ["name", "repo", "owner", "ref", "commit"]
 WRITE_FIELDS = ["name", "type", "repo", "commit"]
 PRODUCES_FIELDS = ["name", "type", "repo"]
 RESULT_FIELDS = ["version", "status", "values", "reads", "writes"]
-MLFLOW_RUN_ID_MAX = 128
-MLFLOW_MAX = 256           # the most characters of a name or commit of an MLflow model entry    # the optional last field of an ok result: the step's MLflow run id
+MLFLOW_RUN_ID_MAX = 128    # the optional last field of an ok result: the step's MLflow run id
+MLFLOW_MAX = 1024          # the most characters of a name or commit of an MLflow model entry
 SKIPPED_FIELDS = ["version", "status", "reason"]
 SKIP_REASON_MAX = 300      # characters of the reason a step gives when it ends as skipped
 CONTEXT_FIELDS = ["version", "run", "app", "project", "step", "kind", "experiment", "instance", "params", "ledger", "produces",
@@ -145,9 +145,9 @@ def shape_of_read(e):
     if not isinstance(e, dict) or list(e) not in (READ_FIELDS, READ_FIELDS + ["line"]):
         return "fields must be %s (and optionally line), in that order" % ", ".join(READ_FIELDS)
     if e["repo"] == "mlflow":      # a model the step loaded, as kaos-lib records it
-        ok = isinstance(e["name"], str) and len(e["name"]) <= MLFLOW_MAX and re.match(r"^models:/\S+$", e["name"]) \
+        ok = isinstance(e["name"], str) and len(e["name"]) <= MLFLOW_MAX and re.match(r"^models:/[^\x00-\x1f\x7f]+$", e["name"]) \
             and e["ref"] == e["name"] and e["owner"] is None \
-            and isinstance(e["commit"], str) and len(e["commit"]) <= MLFLOW_MAX and re.match(r"^\S+$", e["commit"])
+            and isinstance(e["commit"], str) and len(e["commit"]) <= MLFLOW_MAX and re.match(r"^[^\x00-\x1f\x7f]+$", e["commit"])
         return "" if ok and isinstance(e.get("line", ""), str) else \
             "a model of MLflow has name and ref the same models:/ URI, owner null, commit a non-empty text"
     if not _name(e["name"]) or not str(e["repo"]).startswith("dataset-") or not COMMIT.match(str(e["commit"])):
@@ -164,8 +164,8 @@ def shape_of_write(e):
         return "fields must be %s (and optionally line, path), in that order" % ", ".join(WRITE_FIELDS)
     if e["repo"] == "mlflow":      # a model the step logged or registered, as kaos-lib records it
         ok = e["type"] == "model" and isinstance(e["name"], str) and len(e["name"]) <= MLFLOW_MAX \
-            and re.match(r"^(models|runs):/\S+$", e["name"]) \
-            and isinstance(e["commit"], str) and len(e["commit"]) <= MLFLOW_MAX and re.match(r"^\S+$", e["commit"])
+            and re.match(r"^(models|runs):/[^\x00-\x1f\x7f]+$", e["name"]) \
+            and isinstance(e["commit"], str) and len(e["commit"]) <= MLFLOW_MAX and re.match(r"^[^\x00-\x1f\x7f]+$", e["commit"])
         return "" if ok and all(isinstance(e.get(k, ""), str) for k in ("line", "path")) else \
             "a model of MLflow has type model, a models:/ or runs:/ name and a non-empty text commit"
     if not _name(e["name"]) or e["type"] not in TYPES or not COMMIT.match(str(e["commit"])):

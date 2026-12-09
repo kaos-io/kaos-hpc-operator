@@ -634,15 +634,16 @@ BAD_RESULTS = [
     (_result_file(reads=[dict(ML_READ, owner="p")]), "owner null"),
     (_result_file(reads=[dict(ML_READ, name="runs:/abc/model", ref="runs:/abc/model")]), "same models:/ URI"),
     (_result_file(reads=[dict(ML_READ, commit="")]), "non-empty text"),
-    (_result_file(reads=[dict(ML_READ, commit="a b")]), "non-empty text"),
-    (_result_file(reads=[dict(ML_READ, commit="a" * 257)]), "non-empty text"),
+    (_result_file(reads=[dict(ML_READ, commit="a\nb")]), "non-empty text"),
+    (_result_file(writes=[dict(ML_LOGGED, name="models:/a\tb/1")]), "models:/ or runs:/ URI"),
+    (_result_file(reads=[dict(ML_READ, commit="a" * 1025)]), "non-empty text"),
     (_result_file(reads=[dict(ML_READ, repo="mlflow2")]), "repo (dataset-"),
     (_result_file(writes=[dict(ML_LOGGED, type="artifact")]), "type must be model"),
     (_result_file(writes=[dict(ML_LOGGED, name="m-1")]), "models:/ or runs:/ URI"),
     (_result_file(writes=[dict(ML_LOGGED, name="s3://b/k")]), "models:/ or runs:/ URI"),
     (_result_file(writes=[dict(ML_LOGGED, commit="")]), "non-empty text"),
     (_result_file(writes=[dict(ML_LOGGED, commit=7)]), "non-empty text"),
-    (_result_file(writes=[dict(ML_LOGGED, name="models:/" + "a" * 250)]), "models:/ or runs:/ URI"),
+    (_result_file(writes=[dict(ML_LOGGED, name="models:/" + "a" * 1020)]), "models:/ or runs:/ URI"),
 ]
 
 
@@ -680,6 +681,9 @@ def test_a_result_with_a_128_character_mlflow_run_id_is_accepted():
     ([dict(ML_READ, name="models:/x/latest", ref="models:/x/latest", commit="latest")], []),
     ([dict(ML_READ, name="models:/x@champion", ref="models:/x@champion", commit="models:/x@champion")], []),
     ([], [dict(ML_LOGGED, name="runs:/0123abcd/model")]),
+    ([], [dict(ML_REGISTERED, name="models:/My Model/3", commit="3")]),                       # a name with a space
+    ([], [dict(ML_LOGGED, name="runs:/0123abcd/my model")]),
+    ([dict(ML_READ, name="models:/My Model/3", ref="models:/My Model/3")], []),
     ([OK_READ, ML_READ], [OK_WRITE, ML_LOGGED, ML_REGISTERED]),    # next to the data entries, order kept
 ])
 def test_the_model_entries_kaos_lib_adds_for_mlflow_are_accepted_as_they_are(reads, writes):
