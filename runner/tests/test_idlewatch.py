@@ -283,11 +283,24 @@ def _run_block(tmp_path, step_cmd, **extra_env):
                KAOS_JOB_ID="7", KAOS_WORK=str(tmp_path / "work"), HPC_GPUS="1", KAOS_IDLE_TIMEOUT_MIN="20",
                IDLEWATCH_B64=payloads.b64(payloads.IDLEWATCH), KAOS_IDLE_SAMPLE_S="0.2", KAOS_IDLE_GRACE_S="1",
                HANDBACK_B64=payloads.b64("pass\n"),     # the result hand-back is not what these tests are about
+               # The slice above starts after the lines that set these, and the success tail deletes
+               # "$KAOS_CKPT_ROOT/$WF_UID/$STEP_NAME". Left empty, that was "//": on 2026-12-09 this harness
+               # deleted a developer's home folder. Always point them into tmp_path.
+               KAOS_CKPT_ROOT=str(tmp_path / "kaos-ckpt"), WF_UID="wf1", STEP_NAME="train",
                KAOS_IDLE_WINDOW_S="1.5", PATH=str(bindir) + os.pathsep + os.environ["PATH"])
     env.update(extra_env)
     with open(tmp_path / "slurm-7.out", "w") as out:
-        p = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, stdout=out, stderr=subprocess.STDOUT, timeout=60)
-    return p.returncode, (tmp_path / "slurm-7.out").read_text()
+        # Own session: when the test ends or times out, the whole job (step, sampler, watchdog, any rm) is killed,
+        # never only bash with its children left running orphaned. The script runs `set -m`, which gives its
+        # background jobs their own process groups, so they are killed by session id, not process group.
+        p = subprocess.Popen(["bash", "-c", script], cwd=tmp_path, env=env, stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        try:
+            rc = p.wait(timeout=60)
+        finally:
+            subprocess.run(["pkill", "-KILL", "-s", str(p.pid)], check=False)
+            p.wait()
+    return rc, (tmp_path / "slurm-7.out").read_text()
 
 
 def test_a_hung_step_ends_with_exit_236_and_leaves_no_marker(tmp_path):

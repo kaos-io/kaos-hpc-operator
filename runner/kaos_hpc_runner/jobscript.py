@@ -600,7 +600,16 @@ def batch_lines(scope, scratch):
         '  fi',
         'fi',
         # A step that succeeded needs no checkpoint copies: delete them (frees the project's scratch quota).
-        '[ $rc -eq 0 ] && rm -rf "$KAOS_WORK" "$KAOS_CKPT_ROOT/$WF_UID/$STEP_NAME"',
+        # The folder is built from three variables. With any of them empty, "$KAOS_CKPT_ROOT/$WF_UID/$STEP_NAME"
+        # becomes "//" (the root of the disk, which rm does not refuse the way it refuses "/") or a parent folder.
+        # This once deleted a developer's whole home folder from a test that ran this tail without them. So the
+        # copies are only deleted when the root is a .../kaos-ckpt folder and both names are plain names.
+        'kaos_drop_copies(){ case "$KAOS_CKPT_ROOT" in /*[!/]*/kaos-ckpt) ;; *)'
+        ' echo "checkpoint clean-up skipped: KAOS_CKPT_ROOT is not a kaos-ckpt folder"; return 0;; esac;'
+        ' for n in "$WF_UID" "$STEP_NAME"; do case "$n" in ""|.|..|*/*)'
+        ' echo "checkpoint clean-up skipped: no plain workflow or step name"; return 0;; esac; done;'
+        ' rm -rf -- "$KAOS_CKPT_ROOT/$WF_UID/$STEP_NAME"; }',
+        '[ $rc -eq 0 ] && { [ -n "$KAOS_WORK" ] && rm -rf -- "$KAOS_WORK"; kaos_drop_copies; }',
         '[ $rc -ne 0 ] && fail $rc',
         'exit 0',
     ]
