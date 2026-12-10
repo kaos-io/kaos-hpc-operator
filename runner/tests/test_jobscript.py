@@ -390,6 +390,67 @@ def _block(first, last):
     return lines[start:lines.index(last, start) + 1]
 
 
+# The success tail: deletes the step's scratch and its checkpoint copies.
+_DROP_COPIES = next(ln for ln in _job_script_lines() if ln.startswith("kaos_drop_copies(){"))
+
+
+def _tail_rm_args(tmp_path, **env_vars):
+    """Runs the success tail with a FAKE rm that only logs its arguments (never a real rm here: a broken
+    guard must not delete anything); returns (the paths rm was given, the job output)."""
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "rm.log"
+    (bindir / "rm").write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >> "$RM_LOG"; done\n')
+    (bindir / "rm").chmod(0o755)
+    env = {"PATH": str(bindir) + os.pathsep + "/usr/bin:/bin", "RM_LOG": str(log)}
+    env.update(env_vars)
+    lines = _block(_DROP_COPIES, "exit 0")
+    r = subprocess.run(["bash", "-c", "\n".join(["fail(){ exit $1; }", "rc=0"] + lines)], cwd=tmp_path, env=env,
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    args = log.read_text().split("\n")[:-1] if log.exists() else []
+    return [a for a in args if not a.startswith("-")], r.stdout
+
+
+@pytest.mark.parametrize("ckpt_root,wf,step", [
+    ("", "", ""),                       # the 2026-12-09 incident: "$EMPTY/$EMPTY/$EMPTY" == "//"
+    ("", "wf1", "train"),               # "/wf1/train"
+    ("/scr/kaos-ckpt", "", ""),         # the whole checkpoint root
+    ("/scr/kaos-ckpt", "wf1", ""),      # every step of the workflow
+    ("/scr/kaos-ckpt", "..", "train"),  # out of the root
+    ("/scr/kaos-ckpt", "wf1", "a/../.."),
+    ("/", "wf1", "train"),
+    ("//kaos-ckpt", "wf1", "train"),
+    ("relative/kaos-ckpt", "wf1", "train"),
+    ("/home/u", "wf1", "train"),        # not a kaos-ckpt folder
+])
+def test_the_success_tail_never_deletes_outside_one_step_copy_folder(tmp_path, ckpt_root, wf, step):
+    paths, out = _tail_rm_args(tmp_path, KAOS_WORK="/scr/kaos-work/7", KAOS_CKPT_ROOT=ckpt_root,
+                               WF_UID=wf, STEP_NAME=step)
+    assert paths == ["/scr/kaos-work/7"], paths
+    assert "checkpoint clean-up skipped" in out
+
+
+def test_the_success_tail_with_an_empty_work_folder_deletes_nothing(tmp_path):
+    paths, _ = _tail_rm_args(tmp_path, KAOS_WORK="", KAOS_CKPT_ROOT="", WF_UID="", STEP_NAME="")
+    assert paths == []
+
+
+def test_the_success_tail_deletes_exactly_the_step_copy_folder(tmp_path):
+    paths, out = _tail_rm_args(tmp_path, KAOS_WORK="/scr/kaos-work/7", KAOS_CKPT_ROOT="/scr/kaos-ckpt",
+                               WF_UID="wf1", STEP_NAME="train")
+    assert paths == ["/scr/kaos-work/7", "/scr/kaos-ckpt/wf1/train"], paths
+    assert "skipped" not in out
+
+
+def test_no_rm_in_the_job_script_joins_two_variables_into_a_path_outside_the_guard():
+    """A path made of variables ("$A/$B") turns into "/" or "//" when they are empty: only the guarded
+    kaos_drop_copies may build one."""
+    joined = re.compile(r'\brm\b[^;|&]*"\$\{?\w+\}?/\$')
+    bad = [ln for ln in _job_script_lines() if joined.search(ln) and not ln.startswith("kaos_drop_copies(){")]
+    assert not bad, bad
+
+
 def _fake_site(bindir):
     """A stateful site: `scontrol update JobId=N Comment=X` stores X for job N (and logs the arguments, one per
     line, to $SCONTROL_LOG) exactly as Slurm does; `squeue -j N -o %k` prints it. An update for another job id,
@@ -559,7 +620,7 @@ def test_a_step_that_fails_keeps_its_copies_for_the_seven_days(tmp_path):
     env = _ckpt_env(tmp_path)
     (tmp_path / "work" / "ckpt" / "last.pt").write_bytes(b"weights")
     assert _copier(tmp_path, env, "final").returncode == 0
-    r = _bash(tmp_path, _block('[ $rc -eq 0 ] && rm -rf "$KAOS_WORK" "$KAOS_CKPT_ROOT/$WF_UID/$STEP_NAME"', "exit 0"), env, rc=3)
+    r = _bash(tmp_path, _block(_DROP_COPIES, "exit 0"), env, rc=3)
     assert r.returncode == 3
     assert (tmp_path / "scr" / "kaos-ckpt" / "wf1" / "train" / "000001.tar").exists()
     assert "kaos-ckpt=" in _comments(tmp_path)[-1], "the failure comment carries the copy"
