@@ -713,7 +713,8 @@ def test_an_output_no_step_that_runs_again_needs_is_not_looked_for():
 def test_a_dataset_a_reused_step_made_cannot_be_promoted_by_this_run():
     assert refused(promotes={"clean": True}) == (
         f"promote-clean is true, but the dataset clean was made by step prepare of run {RUN}, which this run does not run "
-        f"again. Promote it from run {RUN}, or start from step prepare.")
+        f"again. Turn promote-clean off for this run, or start the run from step prepare so it makes a new version of clean "
+        f"and promotes that.")
     assert prepare("prepare", promotes={"clean": True}).reused == []
     assert prepare(promotes={"clean": False}).reused == ["prepare", "train"]
 

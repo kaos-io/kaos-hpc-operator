@@ -414,7 +414,8 @@ def prepare(steps: list, run: str, start: str, app: str, params: dict, when: dic
         maker = next((s["name"] for s in steps for e in s["produces"] if e["type"] == "dataset" and e["name"] == dataset), None)
         if maker in reused or maker in sweeps:
             raise Refused(f"promote-{dataset} is true, but the dataset {dataset} was made by step {maker} of run {run}, "
-                          f"which this run does not run again. Promote it from run {run}, or start from step {maker}.")
+                          f"which this run does not run again. Turn promote-{dataset} off for this run, or start the run from step "
+                          f"{maker} so it makes a new version of {dataset} and promotes that.")
     out.notes.extend(f"step {name}: not run (its matrix is not needed by a step this run runs)" for name in sweeps)
     out.notes.append(f"the images of the steps that are not run again are the ones run {run} used (same digests)")
     return out
