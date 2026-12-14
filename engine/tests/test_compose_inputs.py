@@ -541,9 +541,13 @@ def test_a_name_the_lake_cannot_hold_ends_the_run_naming_both_names_and_the_limi
                               f"('{'a' * 8}').")
 
 
-def test_the_compose_entry_point_writes_stdout_line_by_line_so_a_failure_line_stays_last(tmp_path):
-    code = (f"import sys; sys.path.insert(0, {str(ENGINE)!r}); from kaos_engine import compose; "
-            "exec('try:\\n compose.main([])\\nexcept SystemExit: pass'); print('buffered', sys.stdout.line_buffering)")
+@pytest.mark.parametrize("task", ["compose", "promote", "gather"])
+def test_the_task_entry_points_write_stdout_line_by_line_so_a_failure_line_stays_last(tmp_path, task):
+    # Run as the image runs it (`python -I`, stdout a pipe): whatever the task does next, a printed line is written at
+    # once, so it cannot land after the `<task> FAILED:` line (stderr).
+    code = (f"import sys; sys.path.insert(0, {str(ENGINE)!r}); from kaos_engine import {task}\n"
+            f"try:\n {task}.main([])\nexcept BaseException: pass\n"
+            "print('buffered', sys.stdout.line_buffering)")
     done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
-                          env={"KAOS_ENGINE_DIR": str(tmp_path / "none"), "PATH": "/usr/bin:/bin"}, cwd=tmp_path)
+                          env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
     assert "buffered True" in done.stdout, done.stdout + done.stderr

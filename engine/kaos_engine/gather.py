@@ -16,6 +16,9 @@ from kaos_engine.render import EXIT_ENGINE_BROKEN, EngineError, find_engine_dir,
 
 
 def main(argv: list[str] | None = None) -> int:
+    # `python -I` ignores PYTHONUNBUFFERED, so a piped stdout is block-buffered and would reach the log after the
+    # `<task> FAILED:` line (stderr, flushed): the last line of the log, which the console shows, would be wrong.
+    sys.stdout.reconfigure(line_buffering=True)
     try:
         engine = find_engine_dir(None)
         sys.path[:] = [str(engine)] + [p for p in sys.path if p not in ("", str(engine))]
