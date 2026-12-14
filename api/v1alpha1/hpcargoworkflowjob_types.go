@@ -234,6 +234,13 @@ const CancelFinalizer = "hpc.kaos.io/cancel"
 // (not just its cache) before it deletes the runner Job.
 const CancelRequestedAnnotation = "hpc.kaos.io/cancel-requested"
 
+// ItemAnnotation is set by the follower on the job of one item of a matrix step: the item's index (the step
+// context's matrix.index), in decimal. The items of a matrix step share spec.stepName, so this is what tells
+// their jobs apart for the run page and the run history (PRD 2649 F-54, F-56, F-58). It is absent on a step that
+// is not a matrix item, and on a job made by a follower from before it. Metadata, not spec: it is not compared
+// when a pod re-attaches to the job.
+const ItemAnnotation = "hpc.kaos.io/item"
+
 // AllowedEnvNames are the only environment variables a job's spec may set on the runner
 // (PRD-1461 phase 1 contract section 1). Everything that names an identity, a path, a class table
 // or an endpoint comes from the HPCSite and the operator-rendered ConfigMap, never from the

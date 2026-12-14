@@ -45,6 +45,9 @@ type Config struct {
 	Context string // KAOS_STEP_CONTEXT: the step context in wire form, carried into the job unchanged
 	App     string // the context's app
 	Kind    string // the context's kind: the job's step-kind label
+	// Item is the index of the matrix item this step runs (the context's matrix.index) in decimal; empty when the
+	// step is not a matrix item. The job carries it as hpcv1alpha1.ItemAnnotation.
+	Item string
 	// Inputs are the datasets the job stages: the context's ledger reads and every dataset a needed step wrote.
 	Inputs      []hpcv1alpha1.StepInput
 	Scope       string // HPC_SCOPE: set means node sharing
@@ -168,6 +171,9 @@ type contextView struct {
 	Upstream map[string]struct {
 		Writes []contextEntry `json:"writes"`
 	} `json:"upstream"`
+	// Matrix is the item of a matrix step (docs/step-contract.md, section 12), kept as raw JSON: a matrix that is
+	// not an object, or an index that is not a whole number of at least 0, names no item and never fails the step.
+	Matrix json.RawMessage `json:"matrix"`
 }
 
 // contextEntry is a ledger read, or a write of a needed step's result.
@@ -199,6 +205,7 @@ func (c *Config) readContext(raw string) error {
 		return fmt.Errorf("%s is not a step context: it must hold app, kind and ledger", hpcv1alpha1.ContextEnv)
 	}
 	c.Context, c.App, c.Kind = raw, *view.App, *view.Kind
+	c.Item = matrixItem(view.Matrix)
 	entries := append([]contextEntry{}, view.Ledger.Reads...)
 	steps := make([]string, 0, len(view.Upstream))
 	for step := range view.Upstream {
@@ -278,7 +285,8 @@ func (c Config) Job() *hpcv1alpha1.HPCArgoWorkflowJob {
 	return &hpcv1alpha1.HPCArgoWorkflowJob{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: JobName(c.WorkflowUID, c.NodeKey), Namespace: c.Namespace,
-			Labels: map[string]string{hpcv1alpha1.StepKindLabel: c.Kind},
+			Labels:      map[string]string{hpcv1alpha1.StepKindLabel: c.Kind},
+			Annotations: itemAnnotations(c.Item),
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow", Name: c.WorkflowName,
 				UID: apitypes.UID(c.WorkflowUID), Controller: &no, BlockOwnerDeletion: &no,
@@ -286,6 +294,30 @@ func (c Config) Job() *hpcv1alpha1.HPCArgoWorkflowJob {
 		},
 		Spec: spec,
 	}
+}
+
+// matrixItem is the index of the matrix item in canonical decimal; "" when the matrix is absent, not an object, or
+// has no whole index of at least 0.
+func matrixItem(raw json.RawMessage) string {
+	var m struct {
+		Index json.RawMessage `json:"index"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	n, err := strconv.ParseUint(string(m.Index), 10, 31)
+	if err != nil {
+		return ""
+	}
+	return strconv.FormatUint(n, 10)
+}
+
+// itemAnnotations is the job's annotations: the matrix item it runs, or none.
+func itemAnnotations(item string) map[string]string {
+	if item == "" {
+		return nil
+	}
+	return map[string]string{hpcv1alpha1.ItemAnnotation: item}
 }
 
 // CRD defaults of HPCArgoWorkflowJobSpec (kubebuilder:default markers in api/v1alpha1) the API server
