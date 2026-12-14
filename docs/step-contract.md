@@ -818,7 +818,9 @@ matrix step read that output (section 10, item 3, with the gather task in place 
 complementary condition on the class. The job of an item is named after the step and the index (`NODE_KEY`
 `<step>-hpc-<index>`), so the items are separate jobs of one run, each with its own result. The job of an item also carries
 the item's index (the context's `matrix.index`) in the annotation `hpc.kaos.io/item`: the items share `spec.stepName`,
-and the annotation is what the run page and the run history join an item's node to its job by (its `kaos-item` input). What the controller does with a
+and the annotation is what the run page and the run history join an item's node to its job by (its `kaos-item` input). A job made by a
+follower from before the annotation never gets it, also when a newer follower re-attaches to it (re-attach changes
+nothing on the job): such a job is joined by step name as before. What the controller does with a
 fan-out larger than the project's budget is in `internal/admission/admission.go` and `test/scale` (`TestScaleMatrixBudget`).
 
 Fixtures: `context-matrix-item`, `context-matrix-upstream`, `result-matrix`.

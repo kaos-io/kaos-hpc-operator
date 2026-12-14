@@ -353,8 +353,15 @@ func TestTheJobOfAMatrixItemNamesTheItem(t *testing.T) {
 // (the run page then joins the job by step name, as it did before the annotation existed).
 func TestAMatrixItemWithoutAUsableIndexNamesNoItem(t *testing.T) {
 	wire := fixture(t, "context-matrix-item.wire")
-	for _, bad := range []string{`"index":-1,`, `"index":"1",`, `"index":1.5,`, ``} {
-		ctx := strings.Replace(wire, `"index":1,`, bad, 1)
+	matrix := wire[strings.Index(wire, `"matrix":`) : len(wire)-1]
+	for _, ctx := range []string{
+		strings.Replace(wire, `"index":1,`, `"index":-1,`, 1), strings.Replace(wire, `"index":1,`, `"index":"1",`, 1),
+		strings.Replace(wire, `"index":1,`, `"index":1.5,`, 1), strings.Replace(wire, `"index":1,`, ``, 1),
+		// A matrix that is not an object (review W6 M1) never fails the step either.
+		strings.Replace(wire, matrix, `"matrix":"x"`, 1), strings.Replace(wire, matrix, `"matrix":[1]`, 1),
+		strings.Replace(wire, matrix, `"matrix":null`, 1),
+	} {
+		bad := ctx[strings.Index(ctx, `"matrix":`):]
 		cfg, err := ConfigFromEnv(podEnv(map[string]string{"KAOS_STEP_CONTEXT": ctx}))
 		if err != nil {
 			t.Fatalf("matrix with %q: %v", bad, err)

@@ -171,11 +171,9 @@ type contextView struct {
 	Upstream map[string]struct {
 		Writes []contextEntry `json:"writes"`
 	} `json:"upstream"`
-	// Matrix is the item of a matrix step (docs/step-contract.md, section 12). Its index is kept as raw JSON: an
-	// index that is not a whole number of at least 0 names no item and never fails the step.
-	Matrix *struct {
-		Index json.RawMessage `json:"index"`
-	} `json:"matrix"`
+	// Matrix is the item of a matrix step (docs/step-contract.md, section 12), kept as raw JSON: a matrix that is
+	// not an object, or an index that is not a whole number of at least 0, names no item and never fails the step.
+	Matrix json.RawMessage `json:"matrix"`
 }
 
 // contextEntry is a ledger read, or a write of a needed step's result.
@@ -207,11 +205,7 @@ func (c *Config) readContext(raw string) error {
 		return fmt.Errorf("%s is not a step context: it must hold app, kind and ledger", hpcv1alpha1.ContextEnv)
 	}
 	c.Context, c.App, c.Kind = raw, *view.App, *view.Kind
-	if view.Matrix != nil {
-		if n, err := strconv.ParseUint(string(view.Matrix.Index), 10, 31); err == nil {
-			c.Item = strconv.FormatUint(n, 10)
-		}
-	}
+	c.Item = matrixItem(view.Matrix)
 	entries := append([]contextEntry{}, view.Ledger.Reads...)
 	steps := make([]string, 0, len(view.Upstream))
 	for step := range view.Upstream {
@@ -300,6 +294,22 @@ func (c Config) Job() *hpcv1alpha1.HPCArgoWorkflowJob {
 		},
 		Spec: spec,
 	}
+}
+
+// matrixItem is the index of the matrix item in canonical decimal; "" when the matrix is absent, not an object, or
+// has no whole index of at least 0.
+func matrixItem(raw json.RawMessage) string {
+	var m struct {
+		Index json.RawMessage `json:"index"`
+	}
+	if len(raw) == 0 || json.Unmarshal(raw, &m) != nil {
+		return ""
+	}
+	n, err := strconv.ParseUint(string(m.Index), 10, 31)
+	if err != nil {
+		return ""
+	}
+	return strconv.FormatUint(n, 10)
 }
 
 // itemAnnotations is the job's annotations: the matrix item it runs, or none.
