@@ -329,3 +329,38 @@ func TestAJobStoredWithoutItsContextIsRemovedAndTheStepFails(t *testing.T) {
 		})
 	}
 }
+
+// PRD 2649 F-54/F-56/F-58: the items of a matrix step share the step name, so the job of an item carries the item's
+// index (the context's matrix.index) in the annotation hpc.kaos.io/item, for the run page to tell the items' jobs
+// apart. A step that is not a matrix item has no such annotation. It is metadata, not spec: a pod of an older
+// follower re-attaches to the job, and this follower re-attaches to a job an older one made.
+func TestTheJobOfAMatrixItemNamesTheItem(t *testing.T) {
+	item := withContext(t, fixture(t, "context-matrix-item.wire")).Job()
+	if got := item.Annotations[hpcv1alpha1.ItemAnnotation]; got != "1" { // the fixture is index 1 of 4
+		t.Errorf("annotation %s = %q, want \"1\" (all: %v)", hpcv1alpha1.ItemAnnotation, got, item.Annotations)
+	}
+	plain := withContext(t, fixture(t, "context-one-upstream.wire")).Job()
+	if _, ok := plain.Annotations[hpcv1alpha1.ItemAnnotation]; ok {
+		t.Errorf("a step that is not a matrix item must not name an item, got %v", plain.Annotations)
+	}
+	zero := withContext(t, strings.Replace(fixture(t, "context-matrix-item.wire"), `"index":1,`, `"index":0,`, 1)).Job()
+	if got := zero.Annotations[hpcv1alpha1.ItemAnnotation]; got != "0" {
+		t.Errorf("item 0: annotation = %q, want \"0\"", got)
+	}
+}
+
+// A matrix field without a usable index never stops the step: the job is built as before, without the annotation
+// (the run page then joins the job by step name, as it did before the annotation existed).
+func TestAMatrixItemWithoutAUsableIndexNamesNoItem(t *testing.T) {
+	wire := fixture(t, "context-matrix-item.wire")
+	for _, bad := range []string{`"index":-1,`, `"index":"1",`, `"index":1.5,`, ``} {
+		ctx := strings.Replace(wire, `"index":1,`, bad, 1)
+		cfg, err := ConfigFromEnv(podEnv(map[string]string{"KAOS_STEP_CONTEXT": ctx}))
+		if err != nil {
+			t.Fatalf("matrix with %q: %v", bad, err)
+		}
+		if got, ok := cfg.Job().Annotations[hpcv1alpha1.ItemAnnotation]; ok {
+			t.Errorf("matrix with %q: annotation = %q, want none", bad, got)
+		}
+	}
+}
