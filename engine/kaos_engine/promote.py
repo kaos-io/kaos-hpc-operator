@@ -19,6 +19,9 @@ def main(argv: list[str] | None = None) -> int:
     asks a node for a few hundred MiB."""
     import importlib
     from pathlib import Path
+    # `python -I` ignores PYTHONUNBUFFERED, so a piped stdout is block-buffered and would reach the log after the
+    # `<task> FAILED:` line (stderr, flushed): the last line of the log, which the console shows, would be wrong.
+    sys.stdout.reconfigure(line_buffering=True)
     try:
         engine = find_engine_dir(None)
         sys.path[:] = [str(engine)] + [p for p in sys.path if p not in ("", str(engine))]

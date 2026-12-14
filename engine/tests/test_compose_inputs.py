@@ -539,3 +539,15 @@ def test_a_name_the_lake_cannot_hold_ends_the_run_naming_both_names_and_the_limi
                               f"'dataset-{'a' * 8}-{'n' * 40}', and the lake allows 3 to 48 characters after 'dataset-': "
                               f"'{'a' * 8}-{'n' * 40}' has 49. Shorten the dataset name ('{'n' * 40}') or the app's name "
                               f"('{'a' * 8}').")
+
+
+@pytest.mark.parametrize("task", ["compose", "promote", "gather"])
+def test_the_task_entry_points_write_stdout_line_by_line_so_a_failure_line_stays_last(tmp_path, task):
+    # Run as the image runs it (`python -I`, stdout a pipe): whatever the task does next, a printed line is written at
+    # once, so it cannot land after the `<task> FAILED:` line (stderr).
+    code = (f"import sys; sys.path.insert(0, {str(ENGINE)!r}); from kaos_engine import {task}\n"
+            f"try:\n {task}.main([])\nexcept BaseException: pass\n"
+            "print('buffered', sys.stdout.line_buffering)")
+    done = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True,
+                          env={"PATH": "/usr/bin:/bin"}, cwd=tmp_path)
+    assert "buffered True" in done.stdout, done.stdout + done.stderr
