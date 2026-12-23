@@ -17,7 +17,8 @@ from paths import APP, ENGINE
 CTX = yaml.safe_load((ENGINE / "kubecore" / "local-dev" / "pipeline-context.yaml").read_text())
 
 # order_form's output on tests/app before the form_rank refactor (a pure refactor: this must not move).
-APP_ORDER = ["pipeline-info", "experiment-name", "experiment-description", "dataset", "dataset-loading-class",
+APP_ORDER = ["pipeline-info", "experiment-name", "experiment-description", "run-disk", "dataset",
+             "dataset-loading-class",
              "hello-world-class", "hello-world-walltime", "hello-world-lane", "reuse-from-run",
              "start-from-step", "target-step", "promote-loaded", "config"]
 LEAVES = ["learning-rate", "optimizer", "batch-size"]    # what derive_tree adds: group dropdown and its leaves
@@ -97,7 +98,8 @@ def test_no_engine_name_is_a_setting_even_when_the_render_declares_it():
     wft = _enhanced()
     every = set(_names(wft))
     rank = enhance.form_rank(wft["spec"], _steps_of(wft), every)
-    assert {n for n, r in rank.items() if r["role"] in ("setting", "platform")} == set()
+    assert {n for n, r in rank.items() if r["role"] in ("setting", "platform")} == {"run-disk"}
+    assert rank["run-disk"]["role"] == "platform"
 
 
 def test_a_name_in_neither_set_is_platform():

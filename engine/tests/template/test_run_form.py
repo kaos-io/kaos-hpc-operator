@@ -83,7 +83,7 @@ def test_no_image_is_a_field_of_the_form():
 def test_the_form_is_in_the_order_a_developer_reads_it():
     names = [p["name"] for p in _form()]
     assert names == [
-        "pipeline-info", "experiment-name", "experiment-description", "dataset",
+        "pipeline-info", "experiment-name", "experiment-description", "run-disk", "dataset",
         "load-class", "train-class", "train-walltime", "train-lane", "report-class", "report-walltime", "report-lane",
         "reuse-from-run", "start-from-step", "target-step", "promote-loaded", "config"]
 

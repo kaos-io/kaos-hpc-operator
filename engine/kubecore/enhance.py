@@ -127,6 +127,11 @@ from kubecore.step_contract import (
 ANNOTATION_PREFIX = "platform.kubecore.io/"
 KNOWN_ANNOTATIONS = {"compute-class", "inject", "source", "image", "shm", "workspace", "idle-timeout"}
 WORKSPACE_MOUNT = "/workspace"
+# PRD kaos#3183 F-07: the disk of one pipeline run, mounted by the developer's steps when `run-disk` is set.
+RUN_DISK_PARAM = "run-disk"
+RUN_DISK_VOLUME = "kaos-run"
+RUN_DISK_MOUNT = "/kaos-run"
+RUN_DISK_FSGROUP = 2000
 # Mount path for the Zitadel machine-key secret backing MLflow bearer auth
 # (#868) — matches the previous DSL's working reference (/etc/mlflow-svc).
 MLFLOW_SVC_MOUNT = "/etc/mlflow-svc"
@@ -898,6 +903,17 @@ def enhance_run_form(spec: dict, steps: list, offers: dict, ctx: dict) -> None:
             {"name": SETTINGS_PARAM, "valueFrom": {"path": SETTINGS_PATH}})
 
 
+def enhance_run_disk(spec: dict, steps: list, ctx: dict) -> None:
+    """The `run-disk` field of every pipeline, empty by default: the size of the run's disk. No developer setting
+    may take the name."""
+    parameters = spec["arguments"]["parameters"]
+    if RUN_DISK_PARAM in _param_names(parameters):
+        raise EnhanceError(f"the run form field '{RUN_DISK_PARAM}' is reserved for the platform; rename the setting "
+                           f"that would give the form a field of that name")
+    parameters.append({"name": RUN_DISK_PARAM, "value": "",
+                       "description": "Size of the run disk, for example 600Gi. Empty means no disk."})
+
+
 def enhance_scheduling(step: dict, ctx: dict, annots: dict) -> None:
     compute_class = resolve_compute_class(step, ctx, annots)
     gpu = is_gpu_step(step)
@@ -1506,6 +1522,8 @@ def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:
             return {"role": "promote", "step": producers.get(name), "sort": (5, 0)}
         if name == "config":
             return {"role": "advanced", "step": None, "sort": (6, 0)}
+        if name == RUN_DISK_PARAM:    # the platform's own: never a setting, whatever the render declares
+            return {"role": "platform", "step": None, "sort": (2, 0)}
         return {"role": "setting" if rendered and name in rendered else "platform", "step": None, "sort": (2, 0)}
 
     return {p["name"]: decide(p["name"]) for p in spec["arguments"]["parameters"]}
@@ -1617,6 +1635,7 @@ def enhance(wft: dict, ctx: dict, form_data: "dict | None" = None) -> dict:
     enhance_run_form(spec, steps, offers, ctx)
     enhance_compose_class(spec, steps, ctx)
     enhance_pipeline_info(spec, ctx, steps)
+    enhance_run_disk(spec, steps, ctx)
     order_form(spec, steps)
     add_gather_tasks(spec, steps)
     add_promote_task(spec, steps)   # before enhance_hpc: its depends are rewritten for the steps that have a twin

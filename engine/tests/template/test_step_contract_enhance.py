@@ -218,7 +218,8 @@ def _template(wft, name):
 def test_the_run_form_has_no_cpu_memory_or_disk_field():
     wft = _enhanced(_pipeline)
     names = [p["name"] for p in wft["spec"]["arguments"]["parameters"]]
-    assert not [n for n in names if n.endswith(("-cpu", "-mem", "-disk"))], names
+    # `run-disk` is the run's own disk, hidden from the form (role platform, PRD kaos#3183), not a step's scratch disk
+    assert not [n for n in names if n.endswith(("-cpu", "-mem", "-disk")) and n != enhance.RUN_DISK_PARAM], names
     assert "train-class" in names and "alone-class" in names
     info = next(p["value"] for p in wft["spec"]["arguments"]["parameters"] if p["name"] == "pipeline-info")
     assert "{step}-cpu" not in info and "{step}-mem" not in info and "dial" not in info
