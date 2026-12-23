@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]  # engine/
 sys.path.insert(0, str(ROOT))
 
 from helpers import valid  # noqa: E402
+from test_run_disk import patch_without_disk  # noqa: E402
 from kubecore import authoring, enhance  # noqa: E402
 from kubecore.step_contract import TEMPLATE_CAP, result_of, template_bytes  # noqa: E402
 
@@ -193,12 +194,14 @@ def test_a_definition_refers_to_nothing_sized_at_run_time_but_its_context():
     for template in wft["spec"]["templates"]:
         if "container" not in template or template["name"] == "compose-and-validate":
             continue
-        found |= references(yaml.safe_dump(template, width=10 ** 6))
+        # YAML writes a quote inside a quoted text twice; the finder reads the text itself
+        found |= references(yaml.safe_dump(template, width=10 ** 6).replace("''", "'"))
     form = {r for r in found if r.startswith("workflow.parameters.")}
     assert found - form <= KNOWN_REFERENCES, found - form - KNOWN_REFERENCES
     for reference in form:
         name = reference[len("workflow.parameters."):]
-        assert name.endswith("-class"), reference   # nothing else is a form field of a step
+        # nothing else is a form field of a step; a run-disk value that is not a short size starts no pod
+        assert name.endswith("-class") or name == enhance.RUN_DISK_PARAM, reference
 
 
 # ---------------------------------------------------------------- a step gets the node of its class
@@ -233,7 +236,7 @@ def test_a_cpu_step_gets_what_a_node_of_its_class_offers_and_the_numbers_follow_
     assert resources["requests"]["memory"] == resources["limits"]["memory"] == "27Gi", "the default class, cpu-standard"
     assert {p["name"]: p.get("default") for p in template["inputs"]["parameters"]} == {
         "kaos-context": None, "image": None, "cpu": "7", "mem": "27Gi", "disk": "10Gi"}
-    patch = yaml.safe_load(template["podSpecPatch"])["containers"][0]
+    patch = patch_without_disk(template)["containers"][0]
     assert patch == {"name": "main", "resources": {
         "requests": {"cpu": "{{inputs.parameters.cpu}}", "memory": "{{inputs.parameters.mem}}",
                      "ephemeral-storage": "{{inputs.parameters.disk}}"},
@@ -252,7 +255,7 @@ def test_a_gpu_step_gets_its_gpu_and_the_node_numbers_in_one_patch():
     assert {p["name"]: p.get("default") for p in template["inputs"]["parameters"]} == {
         "kaos-context": None, "image": None, "cpu": "7", "mem": "25Gi", "disk": "10Gi",
         "gpus": "1"}
-    patch = yaml.safe_load(template["podSpecPatch"])["containers"]
+    patch = patch_without_disk(template)["containers"]
     assert len(patch) == 1 and patch[0]["resources"]["requests"] == {
         "cpu": "{{inputs.parameters.cpu}}", "memory": "{{inputs.parameters.mem}}",
         "ephemeral-storage": "{{inputs.parameters.disk}}", "nvidia.com/gpu": "{{inputs.parameters.gpus}}"}
@@ -270,7 +273,7 @@ def test_a_step_pinned_to_one_class_has_plain_resources_and_no_runtime_numbers()
     template = _template(wft, "pinned")
     assert template["container"]["resources"]["requests"] == {
         "cpu": "7", "memory": "25Gi", "ephemeral-storage": "10Gi", "nvidia.com/gpu": "1"}
-    assert "podSpecPatch" not in template
+    assert patch_without_disk(template) == {}
     assert [p["name"] for p in template["inputs"]["parameters"]] == ["kaos-context", "image"]
     assert not any(p["name"] in ("cpu", "mem") for p in _task(wft, "pinned")["arguments"]["parameters"])
     assert "pinned-class" not in [p["name"] for p in wft["spec"]["arguments"]["parameters"]]
@@ -316,7 +319,7 @@ def _with_usable_disk(ctx, **gib):
 
 
 def _disk_patch(template):
-    return yaml.safe_load(template["podSpecPatch"])["containers"][0]["resources"]
+    return patch_without_disk(template)["containers"][0]["resources"]
 
 
 def test_disk_is_refused_in_step_and_never_a_step_option():
