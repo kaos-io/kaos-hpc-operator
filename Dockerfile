@@ -3,7 +3,7 @@
 # The entrypoint is chosen by `command`: /manager, /follower, or python3 /runner/main.py.
 
 # Build the Go binaries (static: the follower runs in pipeline pods of any image base).
-FROM golang:1.26.10 AS builder
+FROM golang:1.26.12 AS builder
 ARG TARGETOS
 ARG TARGETARCH
 
