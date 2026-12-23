@@ -17,10 +17,10 @@ from paths import APP, ENGINE
 CTX = yaml.safe_load((ENGINE / "kubecore" / "local-dev" / "pipeline-context.yaml").read_text())
 
 # order_form's output on tests/app before the form_rank refactor (a pure refactor: this must not move).
-APP_ORDER = ["pipeline-info", "experiment-name", "experiment-description", "run-disk", "dataset",
+APP_ORDER = ["pipeline-info", "experiment-name", "experiment-description", "dataset",
              "dataset-loading-class",
              "hello-world-class", "hello-world-walltime", "hello-world-lane", "reuse-from-run",
-             "start-from-step", "target-step", "promote-loaded", "config"]
+             "start-from-step", "target-step", "promote-loaded", "config", "run-disk"]
 LEAVES = ["learning-rate", "optimizer", "batch-size"]    # what derive_tree adds: group dropdown and its leaves
 
 
@@ -115,7 +115,7 @@ def test_order_form_passes_no_rendered_and_orders_by_sort():
     params.append({"name": "zz-extra", "value": "1"})
     params.reverse()
     enhance.order_form(wft["spec"], _steps_of(wft))
-    assert _names(wft)[0] == "pipeline-info" and _names(wft)[-1] == "config"
+    assert _names(wft)[0] == "pipeline-info" and _names(wft)[-2:] == ["config", "run-disk"]
     assert _names(wft).index("zz-extra") < _names(wft).index("dataset")      # (2, 0) is before inputs (3)
 
 

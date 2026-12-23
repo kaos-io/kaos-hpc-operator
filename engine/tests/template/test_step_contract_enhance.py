@@ -13,8 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]  # engine/
 sys.path.insert(0, str(ROOT))
 
-from helpers import valid  # noqa: E402
-from test_run_disk import patch_without_disk  # noqa: E402
+from helpers import patch_without_disk, valid  # noqa: E402
 from kubecore import authoring, enhance  # noqa: E402
 from kubecore.step_contract import TEMPLATE_CAP, result_of, template_bytes  # noqa: E402
 
@@ -188,14 +187,22 @@ def test_the_reference_finder_sees_names_inside_expressions():
     assert references("{{=sprig.trimSuffix(\"}\", inputs.parameters[\"kaos-context\"])}}") == {"inputs.parameters.kaos-context"}
 
 
+def _string_leaves(node):
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, (dict, list)):
+        for child in node.values() if isinstance(node, dict) else node:
+            yield from _string_leaves(child)
+
+
 def test_a_definition_refers_to_nothing_sized_at_run_time_but_its_context():
     wft = _enhanced(_pipeline)
     found = set()
     for template in wft["spec"]["templates"]:
         if "container" not in template or template["name"] == "compose-and-validate":
             continue
-        # YAML writes a quote inside a quoted text twice; the finder reads the text itself
-        found |= references(yaml.safe_dump(template, width=10 ** 6).replace("''", "'"))
+        for text in _string_leaves(template):
+            found |= references(text)
     form = {r for r in found if r.startswith("workflow.parameters.")}
     assert found - form <= KNOWN_REFERENCES, found - form - KNOWN_REFERENCES
     for reference in form:

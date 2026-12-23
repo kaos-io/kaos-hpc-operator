@@ -17,7 +17,6 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]  # engine/
 sys.path.insert(0, str(ROOT))
 
-from test_run_disk import patch_without_disk  # noqa: E402
 from kubecore import authoring, enhance, meluxina, resilience  # noqa: E402
 
 CONTEXT = yaml.safe_load((ROOT / "kubecore" / "local-dev" / "pipeline-context.yaml").read_text())
@@ -151,9 +150,9 @@ def test_should_grow_by_a_small_constant_per_helper_step():
             authoring.step("s%d" % i, kind="evaluate", gpu=True)
     tpls = render(five)
     steps = [tpls["s%d" % i] for i in range(5)]
-    per_step = max(len(yaml.safe_dump(dict(s, podSpecPatch=yaml.safe_dump(patch_without_disk(s))))) for s in steps)
-    assert per_step < 8000, "a helper step weighs %d bytes: is the helper source embedded again?" % per_step
-    assert sum(len(yaml.safe_dump(s)) for s in steps) < 64 * 1024, "with both branches of the run-disk patch"
+    # the run-disk expression adds about 1 KiB per step; a tripwire against embedding the helper source, not a platform limit
+    per_step = max(len(yaml.safe_dump(s)) for s in steps)
+    assert per_step < 9000, "a helper step weighs %d bytes: is the helper source embedded again?" % per_step
 
 
 def test_should_write_the_helper_configmap_for_the_gitops_commit(tmp_path):

@@ -1561,7 +1561,7 @@ def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:
     when `rendered` (the parameter names the raw render declared, enhance's form_data) holds it, else `platform`:
     something the engine or a later pass added without a role, which the run form withholds. `rendered` is author
     data, but it only classifies the author's own names: an engine name is matched first, so a render cannot turn
-    one into a setting. Both leftovers sort at (2, 0), after the experiment fields, in config order."""
+    one into a setting. Both leftovers sort at (2, 0), after the experiment fields, in config order; `run-disk`, the platform's own, sorts last."""
     compose = next((s for s in steps if s["name"] == COMPOSE_STEP), None)
     table = json.loads(compose["container"]["args"][compose["container"]["args"].index("--steps") + 1]) \
         if compose and "--steps" in compose["container"]["args"] else []
@@ -1590,7 +1590,7 @@ def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:
         if name == "config":
             return {"role": "advanced", "step": None, "sort": (6, 0)}
         if name == RUN_DISK_PARAM:    # the platform's own: never a setting, whatever the render declares
-            return {"role": "platform", "step": None, "sort": (2, 0)}
+            return {"role": "platform", "step": None, "sort": (7, 0)}    # last: no other field moves
         return {"role": "setting" if rendered and name in rendered else "platform", "step": None, "sort": (2, 0)}
 
     return {p["name"]: decide(p["name"]) for p in spec["arguments"]["parameters"]}
