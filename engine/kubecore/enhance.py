@@ -43,7 +43,6 @@ release-gate rule):
   platform.kubecore.io/image          use this image verbatim, skip
                                       the ConfigMap indirection
   platform.kubecore.io/shm            /dev/shm emptyDir sizeLimit (e.g. "4Gi")
-  platform.kubecore.io/workspace      per-run RWO PVC at /workspace (e.g. "50Gi")
   platform.kubecore.io/idle-timeout   minutes a GPU step may show no GPU use
                                       and no new log line before the pool's
                                       idle watchdog ends it as Idle; "0" turns
@@ -127,8 +126,7 @@ from kubecore.step_contract import (
 )
 
 ANNOTATION_PREFIX = "platform.kubecore.io/"
-KNOWN_ANNOTATIONS = {"compute-class", "inject", "source", "image", "shm", "workspace", "idle-timeout"}
-WORKSPACE_MOUNT = "/workspace"
+KNOWN_ANNOTATIONS = {"compute-class", "inject", "source", "image", "shm", "idle-timeout"}
 # PRD kaos#3183 F-07: the disk of one pipeline run, mounted by the developer's steps when `run-disk` is set.
 RUN_DISK_PARAM = "run-disk"
 RUN_DISK_VOLUME = "kaos-run"
@@ -255,6 +253,15 @@ def images_configmap(ctx: dict) -> str:
 # ---------------------------------------------------------------- annotations
 
 
+def refuse_workflow_disks(wft: dict) -> None:
+    """Refuse a raw WorkflowTemplate with volumeClaimTemplates (PRD kaos#3183 F-09): such a disk belongs to the
+    whole run and is left behind when the run fails. The run disk is the platform's disk for a run."""
+    if (wft.get("spec") or {}).get("volumeClaimTemplates"):
+        raise EnhanceError(
+            "pipeline.py sets volumeClaimTemplates on the pipeline. Workflow-level disks are not supported; "
+            "use a run disk (the run-disk parameter) instead.")
+
+
 def platform_annotations(step: dict) -> dict:
     """Extract + validate this step's platform.kubecore.io/* annotations.
 
@@ -267,6 +274,10 @@ def platform_annotations(step: dict) -> dict:
         if not key.startswith(ANNOTATION_PREFIX):
             continue
         short = key[len(ANNOTATION_PREFIX):]
+        if short == "workspace":
+            raise EnhanceError(
+                f"step '{step['name']}' sets '{key}'. The workspace disk was retired because it was left behind "
+                f"after a failed run; remove the annotation and use a run disk (the run-disk parameter) instead.")
         if short not in KNOWN_ANNOTATIONS:
             known = ", ".join(sorted(ANNOTATION_PREFIX + k for k in KNOWN_ANNOTATIONS))
             raise EnhanceError(
@@ -1197,8 +1208,7 @@ DISK_REQUEST_DEFAULT = "10Gi"
 
 
 def enhance_volumes(step: dict, annots: dict, ctx: dict = None) -> None:
-    """Inject /dev/shm (sizable via shm annotation), opt-in per-run RWO
-    workspace PVC (workspace annotation), and — when the context carries the
+    """Inject /dev/shm (sizable via shm annotation) and — when the context carries the
     MLflow OIDC coordinates (#868) — the Zitadel machine-key secret mount the
     MLflow auth env from enhance_env points at. Raw developer volumes win
     (only-fill-absent)."""
@@ -1237,38 +1247,6 @@ def enhance_volumes(step: dict, annots: dict, ctx: dict = None) -> None:
         if "dshm" not in vol_names:
             volumes.append({"name": "dshm", "emptyDir": {"medium": "Memory", "sizeLimit": shm_size}})
         volume_mounts.append({"name": "dshm", "mountPath": "/dev/shm"})
-
-    # Opt-in per-run workspace PVC (RWO). volumeClaimTemplates live at the
-    # workflow spec level; the enhancer records the request on the step so the
-    # workflow-level pass can emit it. Only if the developer asked (annotation)
-    # and didn't already mount /workspace.
-    if "workspace" in annots and WORKSPACE_MOUNT not in mounted:
-        step.setdefault("_workspace_request", annots["workspace"])
-        volume_mounts.append({"name": "workspace", "mountPath": WORKSPACE_MOUNT})
-
-
-def enhance_workspace_pvc(spec: dict, steps: list) -> None:
-    """If any step requested a workspace PVC, emit one workflow-level
-    volumeClaimTemplate (the max requested size) mounted in every step."""
-    requests = [s.pop("_workspace_request") for s in steps if "_workspace_request" in s]
-    if not requests:
-        return
-
-    def _gi(size: str) -> int:
-        return int(str(size).rstrip("Gi") or 0)
-
-    size = max(requests, key=_gi)
-    vcts = spec.setdefault("volumeClaimTemplates", [])
-    if not any(v.get("metadata", {}).get("name") == "workspace" for v in vcts):
-        vcts.append(
-            {
-                "metadata": {"name": "workspace"},
-                "spec": {
-                    "accessModes": ["ReadWriteOnce"],
-                    "resources": {"requests": {"storage": size}},
-                },
-            }
-        )
 
 
 def enhance_compose_identity(steps: list, ctx: dict) -> None:
@@ -1666,6 +1644,7 @@ def enhance(wft: dict, ctx: dict, form_data: "dict | None" = None) -> dict:
     (step -> class), rendered (the raw parameter names), rank (form_rank of the result) and raw (the render's own
     raw-form text, author data)."""
     refuse_client_identity(wft)  # before the platform adds its own account and patches
+    refuse_workflow_disks(wft)
     raw_form = strip_render_metadata(wft)  # the render's ui.* and platform.* keys never survive
     rendered = [p["name"] for p in wft["spec"]["arguments"]["parameters"]] if form_data is not None else []
     enhance_metadata(wft, ctx)
@@ -1706,7 +1685,6 @@ def enhance(wft: dict, ctx: dict, form_data: "dict | None" = None) -> dict:
         enhance_resilience(step, ctx, inject_disabled(annots, "lakefs"), shared)
         enhance_connections(step, ctx)
     enhance_images(spec, ctx, steps)
-    enhance_workspace_pvc(spec, steps)
     enhance_compose_identity(steps, ctx)
     enhance_run_form(spec, steps, offers, ctx)
     enhance_compose_class(spec, steps, ctx)
