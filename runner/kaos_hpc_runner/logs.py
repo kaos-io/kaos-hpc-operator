@@ -27,6 +27,7 @@ from .redact import Redactor
 from .staging import EX_USAGE
 
 POLL_S = 30   # one stager call per 30 s per running step, over the shared SSH connection (AC-68: < 60 s)
+IDLE_WAKE_S = 1   # how often the idle log thread looks for a stop while it waits for the job to run
 PERSIST_S = 30
 MAX_BYTES = 1 << 20
 METRIC_PREFIX = 'KAOS_METRIC '
@@ -200,11 +201,14 @@ class LogStreamer:
 
     def _run(self):
         while not self.stop.is_set():
-            if self.active.is_set():
-                try:
-                    self.poll()
-                except Exception as e:      # never let logs take the runner down
-                    print('log stream: %s' % e, flush=True)
+            # Idle (the job is queued): wake as soon as the runner sees it run, so its first lines are read
+            # at once instead of up to one more poll later (PRD 2777 AC-37). No site call while idle.
+            if not self.active.wait(IDLE_WAKE_S):
+                continue
+            try:
+                self.poll()
+            except Exception as e:      # never let logs take the runner down
+                print('log stream: %s' % e, flush=True)
             self.stop.wait(self.poll_s)
 
     def close(self):

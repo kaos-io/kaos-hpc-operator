@@ -209,6 +209,24 @@ def test_the_background_thread_polls_only_while_the_job_runs():
         s.close()
 
 
+def test_the_first_read_comes_when_the_job_starts_not_one_poll_later():
+    """PRD 2777 AC-37: the idle thread does not sleep a whole poll before the job's first lines."""
+    stager = LogStager({"5425070": b"first\n"})
+    s, out, _ = _streamer(stager, poll_s=30)
+    s.start()
+    try:
+        time.sleep(0.1)
+        assert stager.calls == [], "queued: no site call"
+        t0 = time.monotonic()
+        s.active.set()
+        while not out and time.monotonic() - t0 < 5:
+            time.sleep(0.02)
+        assert _msgs(out) == ["first"]
+        assert time.monotonic() - t0 < 5
+    finally:
+        s.close()
+
+
 def test_the_tail_keeps_the_last_step_lines_and_leaves_the_metric_lines_out():
     """D-72: an Idle report carries what the step last said, not the sampler's lines."""
     body = b"".join(b"line %d\n" % i for i in range(30)) + b'KAOS_METRIC {"t":1,"gpus":[]}\nwaiting for rank 1\n'
