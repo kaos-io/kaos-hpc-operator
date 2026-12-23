@@ -132,7 +132,8 @@ job's environment.
 | `SLURM_CPUS_ON_NODE`, `SLURM_CPUS_PER_TASK`, `SLURM_GPUS_ON_NODE`, `SLURM_JOB_GPUS`, `SLURM_NTASKS`, `SLURM_MEM_PER_NODE`, `SLURM_JOB_NODELIST`, `SLURM_TMPDIR` | plain facts for sizing workers (see below for a shared node) |
 | `http_proxy`, `https_proxy`, `HTTP_PROXY`, `HTTPS_PROXY`, `no_proxy`, `NO_PROXY` | the site's way out to the network |
 | `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` | the site's certificate authority |
-| `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `LANG`, `LC_ALL`, `TZ`, `PYTHONUNBUFFERED`, `XDG_CACHE_HOME`, `NVIDIA_DRIVER_CAPABILITIES`, `GPU_DEVICE_ORDINAL` | settings a job sets for its programs |
+| `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `LANG`, `LC_ALL`, `TZ`, `XDG_CACHE_HOME`, `NVIDIA_DRIVER_CAPABILITIES`, `GPU_DEVICE_ORDINAL` | settings a job sets for its programs |
+| `PYTHONUNBUFFERED` | `1` by default, so a step's output shows in the job output without delay; a step sets it to an empty value to switch it off |
 | `KAOS_STAGED_ROOT`, `KAOS_CHECKPOINT_DIR`, `KAOS_RESUME_PATH` | set by the script when there are inputs, a checkpoint folder, a continuation |
 
 Not passed, on purpose: `HOME` (Apptainer gives the container its own `HOME`, the site user's home folder, bound in; the

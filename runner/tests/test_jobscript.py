@@ -663,6 +663,30 @@ def test_the_script_wires_the_folder_the_watcher_and_the_wall_time_copy():
     assert "CKPTOUT" not in text and "CKPTIN" not in text
 
 
+def _unbuffered_default_line(lines):
+    return next((l for l in lines if "export APPTAINERENV_PYTHONUNBUFFERED=1" in l), None)
+
+
+def test_python_output_is_unbuffered_by_default():
+    lines = _job_script_lines()
+    default = _unbuffered_default_line(lines)
+    assert default is not None
+    assert lines.index(default) < next(i for i, l in enumerate(lines) if "exec apptainer exec" in l)
+
+
+def test_python_unbuffered_job_value_wins():
+    default = _unbuffered_default_line(_job_script_lines())
+    assert default is not None
+    probe = default.strip() + ' printf "[%s]" "${APPTAINERENV_PYTHONUNBUFFERED-unset}"'
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONUNBUFFERED", "APPTAINERENV_PYTHONUNBUFFERED")}
+    unset = subprocess.run(["bash", "-c", probe], env=env, capture_output=True, text=True)
+    assert unset.stdout == "[1]"
+    for job_value in ("", "0"):
+        job = subprocess.run(["bash", "-c", probe], env=dict(env, PYTHONUNBUFFERED=job_value),
+                             capture_output=True, text=True)
+        assert job.stdout == "[unset]"
+
+
 # ---------------------------------------------------------------- the job comment: one writer, nothing lost (live job 5433318)
 
 SUBMIT_COMMENT = "kaos-commit=c0ffee12 kaos-image=e882f17eaa4ee41b kaos-ckpt-lease=wf1/train"
