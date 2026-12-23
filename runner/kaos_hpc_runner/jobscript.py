@@ -534,8 +534,9 @@ def batch_lines(scope, scratch):
         '  export APPTAINERENV_LAKEFS_KEY_FILE=' + KEY_MOUNT + '/' + KEY_FILE_NAME + ';',
         '  [ -z "$MLFLOW_TRACKING_URI" ] || export APPTAINERENV_MLFLOW_TRACKING_TOKEN_FILE=' + KEY_MOUNT + '/' + TRACKER_FILE_NAME + ';',
         # Python block-buffers output written to a file, so a quiet step would show nothing in the job output for minutes:
-        # the step gets PYTHONUNBUFFERED=1 unless the job's own environment sets it (any value, empty too, which a step
-        # uses to switch it off; the loop below then passes the job's value as for any other name).
+        # the step gets PYTHONUNBUFFERED=1 unless the job's environment on the site already sets it (any value, empty
+        # too; the loop below then passes that value as for any other name). A step cannot set it through spec.env; it
+        # switches it off in its own command, for example `PYTHONUNBUFFERED= python train.py`.
         '  [ -n "${PYTHONUNBUFFERED+x}" ] || export APPTAINERENV_PYTHONUNBUFFERED=1;',
         '  for KAOS_V in $KAOS_STEP_ENV; do [ -n "${!KAOS_V+x}" ] || continue; KAOS_A=APPTAINERENV_$KAOS_V;',
         '    [ -z "${!KAOS_A+x}" ] || continue;',
