@@ -1,8 +1,11 @@
-"""Helpers for tests that run the runner in a subprocess (the way CI runs it)."""
+"""Helpers the engine tests share: running the runner in a subprocess (the way CI runs it), and reading what
+the enhancer writes."""
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -10,6 +13,7 @@ from pathlib import Path
 
 import yaml
 
+from kubecore import enhance
 from paths import APP, ENGINE
 
 RAW = Path("out") / "raw-workflow-template.yaml"
@@ -37,9 +41,6 @@ def raw_template(repo: Path) -> dict:
 def evaluate(expression: str, settings: dict):
     """The value of a `{{=...}}` argument the engine renders for a number compose wrote (kaos-run-settings):
     the expressions use arithmetic, `int` and `fromJSON` of compose's output only, so Python can read them."""
-    import json
-    import re
-
     body = re.fullmatch(r"\{\{=(.*)\}\}", expression, re.S).group(1)
     body = re.sub(r'fromJSON\(tasks\["compose-and-validate"\]\.outputs\.parameters\["kaos-run-settings"\]\)',
                   f"json.loads({json.dumps(settings)!r})", body)
@@ -78,3 +79,78 @@ def valid(authoring, kind: str) -> dict:
     if kind == "train":
         return {"produces": [authoring.model("model")]}
     return {}
+
+
+_TOKEN = re.compile(r"""\s*(?:'(?P<text>(?:[^'\\]|\\.)*)'
+    |(?P<lookup>(?:workflow|inputs)\.parameters)\['(?P<name>[^']+)'\]
+    |(?P<symbol>workflow\.name|toJSON|matches|==|[?:+()]))""", re.VERBOSE)
+
+
+def eval_patch(step: dict, workflow_params: dict, inputs: dict, workflow_name: str) -> dict:
+    """The pod patch the workflow engine makes from a step's `podSpecPatch`: an evaluator for exactly the grammar the
+    enhancer emits (string literals, `+`, the two parameter maps, `workflow.name`, `toJSON`, `==`, `matches`, `? :`).
+    Raises when the text is anything else, or when the result is no patch."""
+    source = step["podSpecPatch"]
+    assert source.startswith("{{=") and source.endswith("}}")
+    source = source[3:-2].strip()
+    tokens, at = [], 0
+    while at < len(source):
+        found = _TOKEN.match(source, at)
+        assert found, f"not in the grammar: {source[at:at + 60]!r}"
+        at = found.end()
+        if found["text"] is not None:
+            tokens.append(("value", re.sub(r"\\(.)", r"\1", found["text"])))
+        elif found["lookup"]:
+            values = inputs if found["lookup"].startswith("inputs") else workflow_params
+            tokens.append(("value", values[found["name"]]))
+        elif found["symbol"] == "workflow.name":
+            tokens.append(("value", workflow_name))
+        else:
+            tokens.append((found["symbol"], None))
+    tokens.append(("end", None))
+
+    def take(kind):
+        assert tokens[0][0] == kind, f"expected {kind}, got {tokens[0]}"
+        return tokens.pop(0)[1]
+
+    def operand():
+        if tokens[0][0] != "toJSON":
+            return take("value")
+        take("toJSON"), take("(")
+        value = take("value")
+        take(")")
+        return json.dumps(value)
+
+    def joined():
+        value = operand()
+        while tokens[0][0] == "+":
+            take("+")
+            value += operand()
+        return value
+
+    def choice():
+        left = joined()
+        if tokens[0][0] not in ("==", "matches"):
+            return left
+        operator = tokens.pop(0)[0]
+        right = joined()
+        # `$` is the end of the text in the workflow engine (Go); in Python it also matches before a last newline.
+        holds = left == right if operator == "==" else bool(re.search(re.sub(r"\$$", r"\\Z", right), left))
+        take("?")
+        yes = choice()
+        take(":")
+        no = choice()
+        return yes if holds else no
+
+    text = choice()
+    take("end")
+    patch = json.loads(text)
+    assert isinstance(patch, dict)
+    return patch
+
+
+def patch_without_disk(step: dict) -> dict:
+    """The patch of a step in a run without a disk. Each input stands for itself as its tag, so a test sees which
+    input each field reads."""
+    tags = {p["name"]: "{{inputs.parameters." + p["name"] + "}}" for p in step["inputs"]["parameters"]}
+    return eval_patch(step, {enhance.RUN_DISK_PARAM: ""}, tags, "wf-abc")

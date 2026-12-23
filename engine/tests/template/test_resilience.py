@@ -149,8 +149,10 @@ def test_should_grow_by_a_small_constant_per_helper_step():
         for i in range(5):
             authoring.step("s%d" % i, kind="evaluate", gpu=True)
     tpls = render(five)
-    per_step = max(len(yaml.safe_dump(tpls["s%d" % i])) for i in range(5))
-    assert per_step < 8000, "a helper step weighs %d bytes: is the helper source embedded again?" % per_step
+    steps = [tpls["s%d" % i] for i in range(5)]
+    # the run-disk expression adds about 1 KiB per step; a tripwire against embedding the helper source, not a platform limit
+    per_step = max(len(yaml.safe_dump(s)) for s in steps)
+    assert per_step < 9000, "a helper step weighs %d bytes: is the helper source embedded again?" % per_step
 
 
 def test_should_write_the_helper_configmap_for_the_gitops_commit(tmp_path):

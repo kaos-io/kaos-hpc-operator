@@ -85,7 +85,8 @@ def test_the_form_is_in_the_order_a_developer_reads_it():
     assert names == [
         "pipeline-info", "experiment-name", "experiment-description", "dataset",
         "load-class", "train-class", "train-walltime", "train-lane", "report-class", "report-walltime", "report-lane",
-        "reuse-from-run", "start-from-step", "target-step", "promote-loaded", "config"]
+        "reuse-from-run", "start-from-step", "target-step", "promote-loaded", "config",
+        "run-disk"]
 
 
 def test_pipeline_info_lists_the_developers_steps_only_and_names_no_account_or_provider():

@@ -67,6 +67,7 @@ developer's repo pins.
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 
 import yaml
@@ -118,6 +119,7 @@ from kubecore.step_contract import (
     TARGET_FIELD,
     TEMPLATE_CAP,
     dataset_name_problem,
+    fan_template,
     image_of,
     gather_task,
     result_of,
@@ -127,6 +129,13 @@ from kubecore.step_contract import (
 ANNOTATION_PREFIX = "platform.kubecore.io/"
 KNOWN_ANNOTATIONS = {"compute-class", "inject", "source", "image", "shm", "workspace", "idle-timeout"}
 WORKSPACE_MOUNT = "/workspace"
+# PRD kaos#3183 F-07: the disk of one pipeline run, mounted by the developer's steps when `run-disk` is set.
+RUN_DISK_PARAM = "run-disk"
+RUN_DISK_VOLUME = "kaos-run"
+RUN_DISK_MOUNT = "/kaos-run"
+RUN_DISK_FSGROUP = 2000
+# A size the pool's admission rule takes for the claim. Any other value makes no patch, so no pod starts.
+RUN_DISK_SIZE_PATTERN = "^[1-9][0-9]{0,3}Gi$"
 # Mount path for the Zitadel machine-key secret backing MLflow bearer auth
 # (#868) — matches the previous DSL's working reference (/etc/mlflow-svc).
 MLFLOW_SVC_MOUNT = "/etc/mlflow-svc"
@@ -898,6 +907,80 @@ def enhance_run_form(spec: dict, steps: list, offers: dict, ctx: dict) -> None:
             {"name": SETTINGS_PARAM, "valueFrom": {"path": SETTINGS_PATH}})
 
 
+# The tags a patch may hold, as they stand in its JSON. A workflow parameter is what the submitter typed: it is a whole
+# value, and toJSON writes it as one. The step's inputs come from the platform's own tables.
+PATCH_TAG = re.compile(r'"\{\{workflow\.parameters\.(?P<parameter>[\w-]+)\}\}"'
+                       r'|\{\{inputs\.parameters\.(?P<input>[\w-]+)\}\}'
+                       r'|\{\{(?P<name>workflow\.name)\}\}')
+
+
+def patch_expression(patch: dict) -> str:
+    """The expression whose value is `patch` as JSON, each tag in it a lookup. No tag may stay inside an expression,
+    and `}}` would end it, so two closing braces are separate strings."""
+    def literal(text: str) -> str:
+        if "{{" in text:
+            raise EnhanceError(f"a pod patch holds a tag the platform cannot put in an expression: {text}")
+        quoted = "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
+        return re.sub(r"\}(?=\})", "}' + '", quoted)
+
+    text, parts, end = json.dumps(patch, separators=(",", ":")), [], 0
+    for tag in PATCH_TAG.finditer(text):
+        parts.append(literal(text[end:tag.start()]))
+        if tag["parameter"]:
+            parts.append(f"toJSON(workflow.parameters['{tag['parameter']}'])")
+        else:
+            parts.append(tag["name"] or f"inputs.parameters['{tag['input']}']")
+        end = tag.end()
+    return " + ".join(parts + [literal(text[end:])])
+
+
+def run_disk_patch(patch: dict) -> dict:
+    """`patch` with the run's disk: the volume, the main container's mount and environment, and the group that may
+    write to it."""
+    patch = copy.deepcopy(patch)
+    patch.setdefault("securityContext", {}).update(fsGroup=RUN_DISK_FSGROUP, fsGroupChangePolicy="OnRootMismatch")
+    patch.setdefault("volumes", []).append(
+        {"name": RUN_DISK_VOLUME, "persistentVolumeClaim": {"claimName": "{{workflow.name}}-run"}})
+    containers = patch.setdefault("containers", [])
+    main = next((c for c in containers if c.get("name") == "main"), None)
+    if main is None:
+        main = {"name": "main"}
+        containers.append(main)
+    main.setdefault("volumeMounts", []).append({"name": RUN_DISK_VOLUME, "mountPath": RUN_DISK_MOUNT})
+    main.setdefault("env", []).extend([
+        {"name": "KAOS_RUN_DISK", "value": RUN_DISK_MOUNT},
+        {"name": "KAOS_RUN_DISK_SIZE", "value": "{{workflow.parameters.%s}}" % RUN_DISK_PARAM},
+        {"name": "KUBECORE_CACHE_DIR", "value": f"{RUN_DISK_MOUNT}/cache"}])
+    return patch
+
+
+def enhance_run_disk(spec: dict, steps: list, ctx: dict) -> None:
+    """The `run-disk` field of every pipeline, empty by default: the size of the run's disk. No developer setting
+    may take the name.
+
+    Every developer step mounts that disk when the field is set: its `podSpecPatch` becomes one expression, today's
+    patch when the field is empty and today's patch plus the disk when it is a size. Anything else gives a text that
+    is no patch, so the workflow engine makes no pod: a value is never spliced in unchecked, because the engine
+    expands tags inside it after the expression ran. A step that fans out keeps its patch: its items run at the same
+    time on different machines, and one disk attaches to one machine. Runs after every pass that writes a patch."""
+    parameters = spec["arguments"]["parameters"]
+    if RUN_DISK_PARAM in _param_names(parameters):
+        raise EnhanceError(f"the run form field '{RUN_DISK_PARAM}' is reserved for the platform; rename the setting "
+                           f"that would give the form a field of that name")
+    parameters.append({"name": RUN_DISK_PARAM, "value": "",
+                       "description": "Size of the run disk, for example 600Gi. Empty means no disk."})
+    templates = {t["name"] for t in spec["templates"]}
+    size = f"workflow.parameters['{RUN_DISK_PARAM}']"
+    for step in steps:
+        if step["name"] == COMPOSE_STEP or fan_template(step["name"]) in templates:
+            continue
+        patch = yaml.safe_load(step.get("podSpecPatch") or "") or {}
+        step["podSpecPatch"] = (
+            f"{{{{= {size} == '' ? {patch_expression(patch)}"
+            f" : {size} matches '{RUN_DISK_SIZE_PATTERN}' ? {patch_expression(run_disk_patch(patch))}"
+            f" : 'run-disk is not a size such as 600Gi' }}}}")
+
+
 def enhance_scheduling(step: dict, ctx: dict, annots: dict) -> None:
     compute_class = resolve_compute_class(step, ctx, annots)
     gpu = is_gpu_step(step)
@@ -1478,7 +1561,7 @@ def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:
     when `rendered` (the parameter names the raw render declared, enhance's form_data) holds it, else `platform`:
     something the engine or a later pass added without a role, which the run form withholds. `rendered` is author
     data, but it only classifies the author's own names: an engine name is matched first, so a render cannot turn
-    one into a setting. Both leftovers sort at (2, 0), after the experiment fields, in config order."""
+    one into a setting. Both leftovers sort at (2, 0), after the experiment fields, in config order; `run-disk`, the platform's own, sorts last."""
     compose = next((s for s in steps if s["name"] == COMPOSE_STEP), None)
     table = json.loads(compose["container"]["args"][compose["container"]["args"].index("--steps") + 1]) \
         if compose and "--steps" in compose["container"]["args"] else []
@@ -1506,6 +1589,8 @@ def form_rank(spec: dict, steps: list, rendered: "set | None" = None) -> dict:
             return {"role": "promote", "step": producers.get(name), "sort": (5, 0)}
         if name == "config":
             return {"role": "advanced", "step": None, "sort": (6, 0)}
+        if name == RUN_DISK_PARAM:    # the platform's own: never a setting, whatever the render declares
+            return {"role": "platform", "step": None, "sort": (7, 0)}    # last: no other field moves
         return {"role": "setting" if rendered and name in rendered else "platform", "step": None, "sort": (2, 0)}
 
     return {p["name"]: decide(p["name"]) for p in spec["arguments"]["parameters"]}
@@ -1617,6 +1702,7 @@ def enhance(wft: dict, ctx: dict, form_data: "dict | None" = None) -> dict:
     enhance_run_form(spec, steps, offers, ctx)
     enhance_compose_class(spec, steps, ctx)
     enhance_pipeline_info(spec, ctx, steps)
+    enhance_run_disk(spec, steps, ctx)
     order_form(spec, steps)
     add_gather_tasks(spec, steps)
     add_promote_task(spec, steps)   # before enhance_hpc: its depends are rewritten for the steps that have a twin
