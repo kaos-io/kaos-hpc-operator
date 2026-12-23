@@ -1,5 +1,5 @@
 # Image of the fake Slurm site for the standalone Kind e2e (test/e2e). Build context: the repo root.
-FROM golang:1.26.10 AS builder
+FROM golang:1.26.12 AS builder
 WORKDIR /workspace
 COPY go.mod go.sum ./
 RUN go mod download
