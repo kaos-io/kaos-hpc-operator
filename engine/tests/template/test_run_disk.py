@@ -57,7 +57,9 @@ def test_developer_setting_named_run_disk_refused(tmp_path, monkeypatch):
     assert "run-disk" in str(refused.value) and "reserved" in str(refused.value)
 
 
-WITH_DISK = ("load", "train", "fixed")
+WITH_DISK = ("load", "train", "fixed")    # these mount the run's claim
+FANNED = ("tune",)    # a fan-out: each pod gets a disk of its own
+PATCHED = WITH_DISK + FANNED
 INPUTS = {"cpu": "7", "mem": "25Gi", "disk": "33Gi", "gpus": "1"}
 
 
@@ -80,7 +82,7 @@ def rendered(monkeypatch):
         real(spec, steps, ctx)
         for template in spec["templates"]:
             had = before[template["name"]]
-            if template["name"] in WITH_DISK:
+            if template["name"] in PATCHED:
                 had = {**had, "podSpecPatch": template["podSpecPatch"]}
             assert template == had, template["name"]
     monkeypatch.setattr(enhance, "enhance_run_disk", recorded)
@@ -147,31 +149,63 @@ def test_compose_gather_promote_follower_untouched(rendered):
         assert not _names_the_disk(after[name]), name
 
 
-def test_fan_out_step_untouched(rendered):
+def test_fan_out_step_gets_own_disk(rendered):
+    _, after = rendered
+    patch = eval_patch(after["tune"], {"run-disk": "100Gi"}, INPUTS, "wf-abc")
+    # a claim of the pod's own, made and removed with it: no label (only the run service's claims carry one), and
+    # never the run's claim, which attaches to one machine only
+    assert patch["volumes"] == [{"name": "kaos-run", "ephemeral": {"volumeClaimTemplate": {"spec": {
+        "accessModes": ["ReadWriteOnce"], "storageClassName": "kaos-run-disk",
+        "resources": {"requests": {"storage": "100Gi"}}}}}}]
+    assert patch["securityContext"] == {"fsGroup": 2000, "fsGroupChangePolicy": "OnRootMismatch"}
+    main = next(c for c in patch["containers"] if c["name"] == "main")
+    assert main["volumeMounts"] == [{"name": "kaos-run", "mountPath": "/kaos-run"}]
+    assert main["env"] == [{"name": "KAOS_RUN_DISK", "value": "/kaos-run"},
+                           {"name": "KAOS_RUN_DISK_SIZE", "value": "100Gi"},
+                           {"name": "KUBECORE_CACHE_DIR", "value": "/kaos-run/cache"}]
+
+
+def test_fan_out_step_without_disk_unchanged(rendered):
     before, after = rendered
-    assert before["tune"]["podSpecPatch"] == after["tune"]["podSpecPatch"]
-    assert not _names_the_disk(after["tune"]) and not _names_the_disk(after["kaos-matrix-tune"])
+    assert eval_patch(after["tune"], {"run-disk": ""}, INPUTS, "wf-abc") == _todays_patch(before["tune"])
+
+
+def test_fan_out_wrappers_untouched(rendered):
+    _, after = rendered    # the fixture already holds them equal to what they were before the pass
+    for name in ("kaos-matrix-tune", "kaos-gather-tune"):
+        assert not _names_the_disk(after[name]), name
+
+
+@pytest.mark.parametrize("size", ["1Gi", "99Gi", "999Gi", "1000Gi"])
+def test_size_pattern_accepts_up_to_the_cap(size):
+    assert re.search(enhance.RUN_DISK_SIZE_PATTERN, size)
+
+
+@pytest.mark.parametrize("size", ["1001Gi", "9999Gi", "0Gi", "10G"])
+def test_size_pattern_is_capped(size):
+    assert not re.search(enhance.RUN_DISK_SIZE_PATTERN, size)
 
 
 def test_no_double_closing_braces(rendered):
     _, after = rendered
-    for name in WITH_DISK:
+    for name in PATCHED:
         patch = after[name]["podSpecPatch"]
         assert patch.endswith(" }}") and "}}" not in patch[:-2], name
 
 
-@pytest.mark.parametrize("name", WITH_DISK)
-@pytest.mark.parametrize("size", ['1Gi","x":"y', "{{workflow.parameters.other}}", "1Ti", "600", "0Gi", "10000Gi",
+@pytest.mark.parametrize("name", PATCHED)
+@pytest.mark.parametrize("size", ['1Gi","x":"y', "{{workflow.parameters.other}}", "1Ti", "600", "0Gi", "1001Gi", "9999Gi", "10000Gi",
                                   "1Gi\n", " 1Gi"])
 def test_hostile_size_cannot_add_keys(rendered, name, size):
     """Any value that is not a size makes no patch at all, so the workflow engine makes no pod."""
     _, after = rendered
+    assert "'run-disk is not a size such as 600Gi'" in after[name]["podSpecPatch"]
     with pytest.raises(json.JSONDecodeError):
         eval_patch(after[name], {"run-disk": size}, INPUTS, "wf-abc")
 
 
-@pytest.mark.parametrize("name", WITH_DISK)
-@pytest.mark.parametrize("size", ["1Gi", "600Gi", "1000Gi", "9999Gi"])
+@pytest.mark.parametrize("name", PATCHED)
+@pytest.mark.parametrize("size", ["1Gi", "600Gi", "1000Gi"])
 def test_matching_sizes_accepted(rendered, name, size):
     _, after = rendered
     main = eval_patch(after[name], {"run-disk": size}, INPUTS, "wf-abc")["containers"][0]
@@ -180,7 +214,7 @@ def test_matching_sizes_accepted(rendered, name, size):
 
 def test_templates_stay_under_cap(rendered):
     _, after = rendered    # enhance() ran refuse_large_templates on them
-    sizes = {name: template_bytes(after[name]) for name in WITH_DISK}
+    sizes = {name: template_bytes(after[name]) for name in PATCHED}
     assert all(size < TEMPLATE_CAP for size in sizes.values()), sizes
 
 

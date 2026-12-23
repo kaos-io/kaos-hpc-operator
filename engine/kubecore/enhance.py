@@ -134,8 +134,9 @@ RUN_DISK_PARAM = "run-disk"
 RUN_DISK_VOLUME = "kaos-run"
 RUN_DISK_MOUNT = "/kaos-run"
 RUN_DISK_FSGROUP = 2000
+RUN_DISK_CLASS = "kaos-run-disk"
 # A size the pool's admission rule takes for the claim. Any other value makes no patch, so no pod starts.
-RUN_DISK_SIZE_PATTERN = "^[1-9][0-9]{0,3}Gi$"
+RUN_DISK_SIZE_PATTERN = "^([1-9][0-9]{0,2}|1000)Gi$"
 # Mount path for the Zitadel machine-key secret backing MLflow bearer auth
 # (#868) — matches the previous DSL's working reference (/etc/mlflow-svc).
 MLFLOW_SVC_MOUNT = "/etc/mlflow-svc"
@@ -934,13 +935,19 @@ def patch_expression(patch: dict) -> str:
     return " + ".join(parts + [literal(text[end:])])
 
 
-def run_disk_patch(patch: dict) -> dict:
+def run_disk_patch(patch: dict, ephemeral: bool = False) -> dict:
     """`patch` with the run's disk: the volume, the main container's mount and environment, and the group that may
-    write to it."""
+    write to it. The volume is the run's claim, or with `ephemeral` a disk of the pod's own, made and removed with the
+    pod. That claim gets no label: the cluster refuses a labelled claim the run service did not create."""
     patch = copy.deepcopy(patch)
     patch.setdefault("securityContext", {}).update(fsGroup=RUN_DISK_FSGROUP, fsGroupChangePolicy="OnRootMismatch")
-    patch.setdefault("volumes", []).append(
-        {"name": RUN_DISK_VOLUME, "persistentVolumeClaim": {"claimName": "{{workflow.name}}-run"}})
+    if ephemeral:
+        claim = {"spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": RUN_DISK_CLASS,
+                          "resources": {"requests": {"storage": "{{workflow.parameters.%s}}" % RUN_DISK_PARAM}}}}
+        source = {"ephemeral": {"volumeClaimTemplate": claim}}
+    else:
+        source = {"persistentVolumeClaim": {"claimName": "{{workflow.name}}-run"}}
+    patch.setdefault("volumes", []).append({"name": RUN_DISK_VOLUME, **source})
     containers = patch.setdefault("containers", [])
     main = next((c for c in containers if c.get("name") == "main"), None)
     if main is None:
@@ -958,11 +965,12 @@ def enhance_run_disk(spec: dict, steps: list, ctx: dict) -> None:
     """The `run-disk` field of every pipeline, empty by default: the size of the run's disk. No developer setting
     may take the name.
 
-    Every developer step mounts that disk when the field is set: its `podSpecPatch` becomes one expression, today's
+    Every developer step mounts a disk when the field is set: its `podSpecPatch` becomes one expression, today's
     patch when the field is empty and today's patch plus the disk when it is a size. Anything else gives a text that
     is no patch, so the workflow engine makes no pod: a value is never spliced in unchecked, because the engine
-    expands tags inside it after the expression ran. A step that fans out keeps its patch: its items run at the same
-    time on different machines, and one disk attaches to one machine. Runs after every pass that writes a patch."""
+    expands tags inside it after the expression ran. The items of a step that fans out run at the same time on
+    different machines, and one disk attaches to one machine, so each of its pods gets its own disk of that size
+    instead of the run's. Runs after every pass that writes a patch."""
     parameters = spec["arguments"]["parameters"]
     if RUN_DISK_PARAM in _param_names(parameters):
         raise EnhanceError(f"the run form field '{RUN_DISK_PARAM}' is reserved for the platform; rename the setting "
@@ -972,12 +980,13 @@ def enhance_run_disk(spec: dict, steps: list, ctx: dict) -> None:
     templates = {t["name"] for t in spec["templates"]}
     size = f"workflow.parameters['{RUN_DISK_PARAM}']"
     for step in steps:
-        if step["name"] == COMPOSE_STEP or fan_template(step["name"]) in templates:
+        if step["name"] == COMPOSE_STEP:
             continue
+        fanned = fan_template(step["name"]) in templates
         patch = yaml.safe_load(step.get("podSpecPatch") or "") or {}
         step["podSpecPatch"] = (
             f"{{{{= {size} == '' ? {patch_expression(patch)}"
-            f" : {size} matches '{RUN_DISK_SIZE_PATTERN}' ? {patch_expression(run_disk_patch(patch))}"
+            f" : {size} matches '{RUN_DISK_SIZE_PATTERN}' ? {patch_expression(run_disk_patch(patch, ephemeral=fanned))}"
             f" : 'run-disk is not a size such as 600Gi' }}}}")
 
 
