@@ -279,6 +279,16 @@ var _ = Describe("HPCArgoWorkflowJob node sharing plan", func() {
 			Expect(envOf(got)).NotTo(HaveKey("HPC_SHARE_ROLE"))
 		})
 
+		It("should_not_plan_a_guest_onto_a_step_whose_lane_was_chosen_and_give_that_step_no_plan_F83", func() {
+			siteWith(nil)
+			chosen := admit(20, func(j *hpcv1alpha1.HPCArgoWorkflowJob) { j.Spec.Lane = "test" })
+			start(chosen, "7001")
+			Expect(chosen.Status.Placement.Share).To(BeNil(), "a chosen-lane step has no share plan")
+			Expect(envOf(chosen)).To(HaveKeyWithValue("HPC_SHARING", "0"))
+			auto := admit(20, nil)
+			Expect(share(auto).Role).To(Equal(hpcv1alpha1.ShareHost), "an Auto step never joins a chosen-lane node")
+		})
+
 		It("should_not_plan_anything_on_a_site_that_does_not_share", func() {
 			siteWith(func(s *hpcv1alpha1.HPCSite) { s.Spec.Sharing = false })
 			Expect(admit(20, nil).Status.Placement.Share).To(BeNil())
