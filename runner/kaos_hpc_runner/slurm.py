@@ -73,12 +73,13 @@ class Slurm:
                    if j.get('user_name') == user and any(x in ('PENDING', 'RUNNING', 'SUSPENDED')
                                                          for x in (j.get('job_state') or [])))
 
-    def find_finished(self, after=0, now=time.time):
+    def find_finished(self, after=0, now=time.time, cancelled=False):
         """The newest job of this attempt (by NAME) that slurmdbd lists and that was not cancelled, or None.
         A submit whose answer was lost and whose job ended before the runner came back is found here, not
         submitted twice. `after`: only a job id above this one counts (the job a previous runner reported
         and then replaced). A site that rejects the query (4xx) is read as "cannot tell": None, the caller
-        then relies on the job the previous runner reported; a site that does not answer raises."""
+        then relies on the job the previous runner reported; a site that does not answer raises.
+        `cancelled`: a cancelled job counts too (the cancel-only runner looks for whatever was submitted)."""
         url = '%s/jobs?job_name=%s&start_time=%d' % (
             self.cfg.sdb, urllib.parse.quote(self.cfg.job_site_name), int(now()) - FINISHED_LOOKBACK_S)
         try:
@@ -93,7 +94,7 @@ class Slurm:
             st = (j.get('state') or {}).get('current') or []
             jid = j.get('job_id')
             # A job this runner cancelled for a resubmit is not the attempt's result.
-            if j.get('name') != self.cfg.job_site_name or not st or 'CANCELLED' in st or not str(jid).isdigit():
+            if j.get('name') != self.cfg.job_site_name or not st or ('CANCELLED' in st and not cancelled) or not str(jid).isdigit():
                 continue
             if int(jid) > int(after or 0) and (best is None or int(jid) > int(best['job_id'])):
                 best = j

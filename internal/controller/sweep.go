@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -24,6 +25,9 @@ import (
 // (the runner image with --cancel-only): it adopts the site job by key, cancels it with retries, and reports
 // its final state. The attempt is then settled from that report and the booking released.
 //
+// A stop whose cancel the site took is not held that long (PRD 2649 F-82): the job is ending, only its end is not known.
+// After SweepAcceptedWait it is settled up to that cancel (run.cancelAcceptedAt).
+//
 // Decision rule when the site never answers: the booking is kept while cancel-only runners are retried (each
 // is bounded by its own budget and deadline). After SweepGiveUp (default 6 h) from the start of the sweep the
 // controller decides without proof: the attempt is settled up to now (conservative: never zero for a job that
@@ -34,6 +38,13 @@ import (
 const (
 	// DefaultSweepGiveUp is how long a sweep waits for the site's confirmation.
 	DefaultSweepGiveUp = 6 * time.Hour
+	// SweepAcceptedWait is how long the site is asked for the end of a job whose cancel it took. It counts from the last
+	// cancel the site took (a job it still shows live is cancelled again, which moves it) or from the start of the
+	// sweep, whichever is later. A cancel-only runner needs up to 10 minutes to learn that the site does not know the
+	// job, plus its own start, so a site that answers is always heard first.
+	SweepAcceptedWait = 15 * time.Minute
+	// SweepNoSiteWait is the same wait when there is no HPCSite: no one can ask then. It only covers a short gap.
+	SweepNoSiteWait = time.Minute
 	// SweepPoll is how often a sweep looks at its cancel-only runner Job.
 	SweepPoll = 5 * time.Second
 	// DefaultSiteMissingGrace is how long a booked job survives its HPCSite (or project label) being gone.
@@ -56,10 +67,27 @@ func (r *HPCArgoWorkflowJobReconciler) siteMissingGrace() time.Duration {
 	return DefaultSiteMissingGrace
 }
 
-// siteJobMayLive reports whether the current attempt has a site job that no report has shown over.
+// siteJobMayLive reports whether the current attempt has a site job that no report has shown over, or sent a submit
+// that no report followed: its answer may be lost and the job may run (D-04).
 func siteJobMayLive(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
 	run := job.Status.Run
-	return run != nil && current(run, job.Status.Attempt) && run.SiteJobID != "" && !run.Terminal
+	if run == nil || !current(run, job.Status.Attempt) || (run.SiteJobID == "" && !run.Terminal) {
+		s := job.Status.Submit
+		return s != nil && s.Attempt == max(job.Status.Attempt, 1) && s.Sent
+	}
+	return !run.Terminal
+}
+
+// hadRunner reports whether a runner Job was made for the current attempt.
+func hadRunner(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
+	return job.Status.Runner != nil && job.Status.Runner.Attempt == max(job.Status.Attempt, 1)
+}
+
+// nothingSubmitted reports whether the runner said that it sent no submit for the current attempt. A runner that says
+// nothing proves nothing, and a pending reason SiteUnavailable is no proof either: a submit can time out as well.
+func nothingSubmitted(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
+	s := job.Status.Submit
+	return s != nil && s.Attempt == max(job.Status.Attempt, 1) && !s.Sent
 }
 
 // siteJobIDOf is the site job id the current attempt reported, or "" when none was reported yet.
@@ -72,8 +100,8 @@ func siteJobIDOf(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
 
 // runnerMayHaveSubmitted reports whether a runner Job exists for the attempt whose site job no report shows
 // over: the runner may have submitted it without reporting its id (a SIGTERM in that window leaves it
-// running). It is false for a job that ended, that already sweeps, that never got a runner Job, or that
-// still waits for an unreachable site (the runner submits only after it has reached the site).
+// running). It is false for a job that ended, that already sweeps, that never got a runner Job, or whose runner
+// said that it has sent no submit.
 func (r *HPCArgoWorkflowJobReconciler) runnerMayHaveSubmitted(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (bool, error) {
 	if job.Status.Phase.Terminal() || job.Status.Sweep != nil || job.Status.Site == nil {
 		return false, nil
@@ -81,16 +109,26 @@ func (r *HPCArgoWorkflowJobReconciler) runnerMayHaveSubmitted(ctx context.Contex
 	if run := job.Status.Run; run != nil && current(run, job.Status.Attempt) && run.Terminal {
 		return false, nil
 	}
-	if siteJobIDOf(job) == "" && job.Status.PendingReason == hpcv1alpha1.ReasonSiteUnavailable {
-		return false, nil
+	if siteJobIDOf(job) == "" && nothingSubmitted(job) {
+		// Asked again without the cache: a submit may have left since.
+		var live hpcv1alpha1.HPCArgoWorkflowJob
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(job), &live); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if nothingSubmitted(&live) {
+			return false, nil
+		}
 	}
 	var jobs batchv1.JobList
 	if err := r.reader().List(ctx, &jobs, client.InNamespace(job.Status.Site.Namespace),
 		client.MatchingLabels{runnerjob.LabelJobUID: string(job.UID)}); err != nil {
 		return false, fmt.Errorf("listing the runner Jobs: %w", err)
 	}
+	attempt := strconv.Itoa(int(max(job.Status.Attempt, 1)))
 	for i := range jobs.Items {
-		if jobs.Items[i].Labels[runnerjob.LabelCancelOnly] == "" {
+		// An earlier attempt's Job is still there for a while after a Retry; one that names no attempt may be this one's.
+		l := jobs.Items[i].Labels
+		if l[runnerjob.LabelCancelOnly] == "" && (l[runnerjob.LabelAttempt] == "" || l[runnerjob.LabelAttempt] == attempt) {
 			return true, nil
 		}
 	}
@@ -132,6 +170,22 @@ func (r *HPCArgoWorkflowJobReconciler) continueSweep(ctx context.Context, job *h
 	if run := job.Status.Run; run != nil && current(run, job.Status.Attempt) && run.Terminal {
 		return ctrl.Result{}, r.finishSweep(ctx, job, site, sw.Message+"; the site confirmed that its job ended ("+run.State+")")
 	}
+	if at := cancelAccepted(job, r.now()); at != nil {
+		wait, asked := SweepAcceptedWait, sw.Since.Time
+		if site == nil || job.Status.Site == nil {
+			wait = SweepNoSiteWait
+		}
+		if at.After(asked) {
+			asked = at.Time
+		}
+		if r.now().Sub(asked) >= wait {
+			if err := r.stopCancelRunner(ctx, job); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.finishSweep(ctx, job, site, sw.Message+"; the site took the cancel of its job "+siteJobIDOf(job)+
+				" at "+at.UTC().Format(time.RFC3339)+" but its end could not be confirmed (settled up to then)")
+		}
+	}
 	if age := r.now().Sub(sw.Since.Time); age >= r.sweepGiveUp() {
 		id := ""
 		if job.Status.Run != nil {
@@ -161,6 +215,25 @@ func (r *HPCArgoWorkflowJobReconciler) continueSweep(ctx context.Context, job *h
 		return ctrl.Result{RequeueAfter: SweepPoll}, r.nextLaunch(ctx, job, &rj)
 	}
 	return ctrl.Result{RequeueAfter: SweepPoll}, nil
+}
+
+// cancelAccepted is when the site last took a cancel of the current attempt's job, nil when no report says so.
+func cancelAccepted(job *hpcv1alpha1.HPCArgoWorkflowJob, now time.Time) *metav1.Time {
+	run := job.Status.Run
+	if run == nil || !current(run, job.Status.Attempt) || !validSiteTime(run.CancelAcceptedAt, now) {
+		return nil
+	}
+	return run.CancelAcceptedAt
+}
+
+// stopCancelRunner deletes the cancel-only runner Job of a sweep that ends without its report.
+func (r *HPCArgoWorkflowJobReconciler) stopCancelRunner(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) error {
+	if job.Status.Site == nil {
+		return nil
+	}
+	rj := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: job.Status.Site.Namespace,
+		Name: runnerjob.CancelName(job.UID, max(job.Status.Attempt, 1), job.Status.Sweep.Launches)}}
+	return client.IgnoreNotFound(r.Delete(ctx, rj, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
 // sweepReportOverdue is true when a finished cancel-only Job had RunnerReportGrace to show its report.

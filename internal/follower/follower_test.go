@@ -53,6 +53,7 @@ func newScheme(t *testing.T) *runtime.Scheme {
 }
 
 type harness struct {
+	kept   string // the reason the controller gives with "kept" (see answer)
 	t      *testing.T
 	c      client.WithWatch
 	out    *bytes.Buffer

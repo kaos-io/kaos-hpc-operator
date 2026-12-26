@@ -174,6 +174,9 @@ var _ = Describe("HPCArgoWorkflowJob waits for an unreachable site", func() {
 	It("should_fail_an_admitted_job_without_a_runner_after_the_bound_and_release_its_booking", func() {
 		j := newJob()
 		_, got := reconcileOnce(j)
+		orig := got.DeepCopy()
+		got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: false} // the runner's word: nothing left for the site
+		Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
 		rjs := runnerJobs(got)
 		Expect(k8sClient.Delete(ctx, &rjs[0], client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
 		Eventually(func() []batchv1.Job { return runnerJobs(got) }).Should(BeEmpty())
@@ -186,6 +189,20 @@ var _ = Describe("HPCArgoWorkflowJob waits for an unreachable site", func() {
 		Expect(got.Status.Booking).To(BeNil())
 		Expect(got.Status.Attempts).To(HaveLen(1))
 		Expect(got.Status.Attempts[0].SettledNodeMinutes).To(BeZero(), "nothing ran, nothing is charged")
+	})
+
+	It("should_sweep_an_admitted_job_whose_runner_is_gone_after_the_bound_when_a_submit_may_have_left_D04", func() {
+		j := newJob()
+		_, got := reconcileOnce(j)
+		rjs := runnerJobs(got)
+		Expect(k8sClient.Delete(ctx, &rjs[0], client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed())
+		Eventually(func() []batchv1.Job { return runnerJobs(got) }).Should(BeEmpty())
+		siteDown()
+		reconcileOnce(j)
+		clock = clock.Add(31 * time.Minute)
+		_, got = reconcileOnce(j)
+		Expect(got.Status.Sweep).NotTo(BeNil(), "its runner may have submitted before it went")
+		Expect(got.Status.Booking).NotTo(BeNil())
 	})
 
 	It("should_never_hold_a_job_that_already_has_a_site_job", func() {
@@ -217,6 +234,9 @@ var _ = Describe("HPCArgoWorkflowJob waits for an unreachable site", func() {
 		j := newJob()
 		_, got := reconcileOnce(j)
 		rj := runnerJobs(got)[0]
+		orig := got.DeepCopy()
+		got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: false} // the runner's word: nothing left for the site
+		Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "su-runner-pod", Namespace: hpcNS,
 			Labels: map[string]string{runnerjob.LabelRunnerJob: rj.Name}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "reg.example/img:1"}}}}
@@ -242,6 +262,9 @@ var _ = Describe("HPCArgoWorkflowJob waits for an unreachable site", func() {
 		j := newJob()
 		_, got := reconcileOnce(j)
 		rj := runnerJobs(got)[0]
+		orig := got.DeepCopy()
+		got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: false} // the runner's word: nothing left for the site
+		Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "sar-runner-pod", Namespace: hpcNS,
 			Labels: map[string]string{runnerjob.LabelRunnerJob: rj.Name}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "reg.example/img:1"}}}}

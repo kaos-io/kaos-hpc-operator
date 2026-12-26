@@ -280,7 +280,7 @@ spec:
             properties:
               attempt:
                 description: Attempt is the current attempt (1 for the first site
-                  job; +1 per continuation).
+                  job; +1 per continuation, re-run or Retry).
                 format: int32
                 type: integer
               attempts:
@@ -293,6 +293,13 @@ spec:
                     attempt:
                       format: int32
                       type: integer
+                    bookedAt:
+                      description: |-
+                        BookedAt, StartTime and StepEndTime say how long the attempt waited and ran (PRD 2649 AC-120): from its booking
+                        to its start, and from its start to its step's end, as the site reported them. An implausible or unknown time is
+                        absent. StepEndTime does not move when a host's Slurm job outlives its step; EndTime does.
+                      format: date-time
+                      type: string
                     endTime:
                       description: EndTime decides the budget period the spend counts
                         in.
@@ -371,6 +378,12 @@ spec:
                       format: int64
                       type: integer
                     siteJobID:
+                      type: string
+                    startTime:
+                      format: date-time
+                      type: string
+                    stepEndTime:
+                      format: date-time
                       type: string
                     tier:
                       description: 'Tier and SettledNodeMinutes: what the attempt
@@ -658,8 +671,8 @@ spec:
                 maxLength: 8192
                 type: string
               resume:
-                description: 'Resume is set for a continuation: the submitter passes
-                  it to the new site job.'
+                description: 'Resume is set for an attempt that continues from a checkpoint:
+                  the submitter passes it to the new site job.'
                 properties:
                   checkpointRef:
                     description: CheckpointRef of the attempt that saved it.
@@ -700,6 +713,39 @@ spec:
                 - at
                 - verified
                 type: object
+              retry:
+                description: Retry is what the controller knows about a person's Retry
+                  of the run (PRD 2649 F-80).
+                properties:
+                  answer:
+                    description: RetryAnswer is the controller's answer to a follower
+                      that found its job already ended.
+                    enum:
+                    - reopened
+                    - kept
+                    type: string
+                  fromAttempt:
+                    description: 'FromAttempt is the first attempt after the latest
+                      Retry: the step''s time limit counts from it. 0: never retried.'
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  message:
+                    description: 'Message says in words what was answered: which attempt
+                      ended how, and what the next one starts from.'
+                    type: string
+                  request:
+                    description: Request is the id of the request (RetryRequestID)
+                      answered last, Answer the answer to it.
+                    maxLength: 64
+                    type: string
+                  workflowStartedAt:
+                    description: |-
+                      WorkflowStartedAt is status.startedAt of the Workflow as last read while the job was not over. Absent on a job
+                      that ended before the field existed.
+                    format: date-time
+                    type: string
+                type: object
               run:
                 description: Run is the submitter's report of the site job.
                 properties:
@@ -710,6 +756,13 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  cancelAcceptedAt:
+                    description: |-
+                      CancelAcceptedAt is when the site last took a cancel of this site job, or last showed the job live after that
+                      (PRD 2649 F-82). It is no proof that the job is over: the site's own end replaces it. When no one can ask the site for that end, the attempt is settled
+                      up to this time.
+                    format: date-time
+                    type: string
                   checkpoint:
                     description: |-
                       Checkpoint is what the job reported about the checkpoint copies it keeps (D-74, D-75): the newest
@@ -760,7 +813,8 @@ spec:
                     description: |-
                       CheckpointRef names the newest verified checkpoint copy the job left on the site's scratch, as
                       scratch://<tar path>#<sha256> (T-19). It is reported with every recoverable end (exit 85, wall time, node
-                      failure, pre-emption, idle kill). Without it a step is not continued from a checkpoint.
+                      failure, pre-emption, idle kill), and with the step's own error, which only a person's Retry continues from.
+                      Without it a step is not continued from a checkpoint.
                     type: string
                   endTime:
                     format: date-time
@@ -1060,6 +1114,22 @@ spec:
                 required:
                 - jobID
                 - observedAt
+                type: object
+              submit:
+                description: |-
+                  Submit says whether a submit was ever sent to the site for an attempt (written by the runner). Only sent=false
+                  for the current attempt proves that no site job can exist; absent proves nothing.
+                properties:
+                  attempt:
+                    description: Attempt this is about.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  sent:
+                    type: boolean
+                required:
+                - attempt
+                - sent
                 type: object
               sweep:
                 description: |-

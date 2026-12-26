@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -29,6 +30,10 @@ const (
 const (
 	DefaultPoll    = 5 * time.Second
 	DefaultRecheck = time.Minute
+	// DefaultAnswerWait is long enough for a controller that is just being replaced.
+	DefaultAnswerWait = 5 * time.Minute
+	// DefaultAskEvery is well inside the minute after which the controller drops a request nobody renews.
+	DefaultAskEvery = 5 * time.Second
 )
 
 // Options are the follower's side effects, replaceable in tests.
@@ -37,6 +42,11 @@ type Options struct {
 	Poll time.Duration
 	// Recheck is the longest a watch is held before the job is read again.
 	Recheck time.Duration
+	// AnswerWait is how long the follower waits for the controller to say whether an ended job is to run again
+	// (DefaultAnswerWait when zero).
+	AnswerWait time.Duration
+	// AskEvery is how often a waiting follower shows that it still waits (DefaultAskEvery when zero).
+	AskEvery time.Duration
 	// ResultPath receives the step's result when the job succeeded (the workflow reads it as the step's
 	// kaos-result output); SlurmIDPath receives the site job id.
 	ResultPath  string
@@ -63,7 +73,11 @@ func Run(ctx context.Context, c client.WithWatch, cfg Config, o Options) int {
 		code = f.follow(ctx)
 	}
 	if code != ExitSucceeded && f.o.TerminationPath != "" {
-		_ = os.WriteFile(f.o.TerminationPath, []byte(f.lastSaid), 0o644)
+		msg := f.lastSaid
+		if f.notRun != "" {
+			msg = strings.TrimSuffix(msg, ".") + ". " + f.notRun
+		}
+		_ = os.WriteFile(f.o.TerminationPath, []byte(msg), 0o644)
 	}
 	return code
 }
@@ -80,6 +94,10 @@ type follower struct {
 	shownStaging map[string]bool
 	// lastSaid is the last line said: on a failure, why.
 	lastSaid string
+	// reattached: an earlier pod of this step made the job. asked: the controller was asked once (see reopened).
+	reattached, asked bool
+	// notRun is why the step was not run again, when a new Retry can help.
+	notRun string
 }
 
 // view is what a change of is printed for.
@@ -119,6 +137,7 @@ func (f *follower) attach(ctx context.Context) error {
 		if apierrors.IsAlreadyExists(err) {
 			err = f.checkExisting(ctx)
 			if err == nil {
+				f.reattached = true
 				f.say("re-attached to %s", f.key)
 				return nil
 			}
@@ -170,6 +189,7 @@ func permanent(err error) bool {
 
 // follow prints the job's changes until it ends, then reports.
 func (f *follower) follow(ctx context.Context) int {
+	endedAtAttach, first := false, true
 	for {
 		var job hpcv1alpha1.HPCArgoWorkflowJob
 		err := f.c.Get(ctx, f.key, &job)
@@ -185,8 +205,16 @@ func (f *follower) follow(ctx context.Context) int {
 			f.sleep(ctx, f.o.Poll)
 			continue
 		}
+		ended := job.Status.Phase.Terminal()
+		if first {
+			endedAtAttach, first = ended, false
+		}
+		if ended && f.mayAsk(&job, endedAtAttach) && f.reopened(ctx, &job) {
+			continue
+		}
+		dropOldReport(&job)
 		f.show(&job)
-		if job.Status.Phase.Terminal() {
+		if ended {
 			return f.finish(&job)
 		}
 		f.wait(ctx, job.ResourceVersion)
@@ -205,7 +233,7 @@ func (f *follower) show(job *hpcv1alpha1.HPCArgoWorkflowJob) {
 	if v == f.last {
 		return
 	}
-	if v.siteJob != f.last.siteJob {
+	if v.siteJob != "" && v.siteJob != f.last.siteJob {
 		f.say("site job id: %s", v.siteJob)
 	}
 	if v.phase != f.last.phase || v.reason != f.last.reason || v.message != f.last.message || v.pending != f.last.pending {
@@ -265,6 +293,14 @@ func (f *follower) wait(ctx context.Context, rv string) {
 	recheck := f.o.Recheck
 	if recheck <= 0 {
 		recheck = DefaultRecheck
+	}
+	f.waitAtMost(ctx, rv, recheck)
+}
+
+// waitAtMost is wait with its own bound, never longer than Recheck.
+func (f *follower) waitAtMost(ctx context.Context, rv string, recheck time.Duration) {
+	if f.o.Recheck > 0 {
+		recheck = min(recheck, f.o.Recheck)
 	}
 	w, err := f.c.Watch(ctx, &hpcv1alpha1.HPCArgoWorkflowJobList{}, &client.ListOptions{
 		Namespace:     f.key.Namespace,

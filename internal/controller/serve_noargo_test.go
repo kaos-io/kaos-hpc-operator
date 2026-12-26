@@ -17,7 +17,7 @@ import (
 // PRD-HPC-1461 AC-41: the controller runs in a cluster without Argo Workflows. A job that names a
 // Workflow whose API is not installed must not fail every reconcile; the Workflow is simply no
 // reason to cancel. A real read failure still is an error.
-func TestWorkflowCancelCauseWithoutTheArgoAPI(t *testing.T) {
+func TestReadWorkflowWithoutTheArgoAPI(t *testing.T) {
 	noMatch := &meta.NoKindMatchError{GroupKind: schema.GroupKind{Group: "argoproj.io", Kind: "Workflow"}, SearchedVersions: []string{"v1alpha1"}}
 	cases := []struct {
 		name    string
@@ -36,7 +36,8 @@ func TestWorkflowCancelCauseWithoutTheArgoAPI(t *testing.T) {
 			r := &HPCArgoWorkflowJobReconciler{Client: cl, Scheme: runtime.NewScheme()}
 			job := &hpcv1alpha1.HPCArgoWorkflowJob{Spec: hpcv1alpha1.HPCArgoWorkflowJobSpec{
 				Workflow: &hpcv1alpha1.WorkflowRef{Name: "wf", UID: "u"}}}
-			cause, err := r.workflowCancelCause(context.Background(), job)
+			wf, err := r.readWorkflow(context.Background(), job)
+			cause := wf.cancelCause
 			if (err != nil) != c.wantErr || cause != "" {
 				t.Fatalf("got cause %q err %v, want no cause and error=%v", cause, err, c.wantErr)
 			}

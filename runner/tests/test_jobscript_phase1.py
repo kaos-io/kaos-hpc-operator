@@ -52,7 +52,7 @@ def test_without_nvidia_smi_or_with_a_failing_one_the_sampler_still_samples(tmp_
 
 def test_the_sampler_starts_after_the_step_and_stops_with_it(tmp_path):
     start = LINES.index('[ -n "$STEP_CMD" ] || STEP_CMD="nvidia-smi -L || nproc"')
-    end = LINES.index("trap - USR1", start)
+    end = LINES.index("trap '' USR1", start)
     block = LINES[start:end + 1]
     assert block.index("kaos_sample &") > block.index("STEP_PID=$!")
     assert block.index("kill $SAMPLER_PID 2>/dev/null") > block.index(

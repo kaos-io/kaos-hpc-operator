@@ -186,8 +186,10 @@ func Holds(j *hpcv1alpha1.HPCArgoWorkflowJob) bool {
 	}
 	switch j.Status.Phase {
 	case hpcv1alpha1.PhaseAdmitted, hpcv1alpha1.PhaseRunning:
-		// A guest on a shared node is covered by its host's booking (D-26).
-		return j.Status.Run == nil || j.Status.Run.HostSiteJobID == ""
+		// A guest on a shared node is covered by its host's booking (D-26). The report of an earlier attempt says
+		// nothing about this one.
+		run := j.Status.Run
+		return run == nil || run.HostSiteJobID == "" || (run.Attempt != 0 && run.Attempt < j.Status.Attempt)
 	}
 	return false
 }

@@ -93,6 +93,9 @@ type HPCArgoWorkflowJobReconciler struct {
 	// manager, --job-retention). Zero keeps them (tests).
 	JobRetention time.Duration
 
+	// asked are the follower requests seen and not answered yet (retry.go). One worker reads and writes it.
+	asked map[client.ObjectKey]seenRequest
+
 	mu           sync.Mutex
 	pending      map[string]hpcv1alpha1.Booking             // by job UID
 	pendingShare map[string]*hpcv1alpha1.HPCArgoWorkflowJob // jobs this process placed in a shared node that the cache may not show yet, by job UID
@@ -126,6 +129,7 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.Get(ctx, req.NamespacedName, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			metrics.ForgetJob(req.Namespace, req.Name)
+			delete(r.asked, req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -145,9 +149,7 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 	if job.Status.Phase.Terminal() {
-		r.forget(string(job.UID))
-		r.publishAfterEnd(ctx, &job)
-		return r.finishedPass(ctx, &job)
+		return r.endedPass(ctx, &job, serve)
 	}
 
 	if serve && job.Status.Sweep != nil && job.Status.Booking != nil {
@@ -210,6 +212,19 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{RequeueAfter: ServeResync}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// endedPass is the pass over a job in a terminal phase: its booking is forgotten, the ledger is published, and in serve
+// mode a Retry that asks for the job is answered before the clean-up of finished jobs.
+func (r *HPCArgoWorkflowJobReconciler) endedPass(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob, serve bool) (ctrl.Result, error) {
+	r.forget(string(job.UID))
+	r.publishAfterEnd(ctx, job)
+	if serve {
+		if res, done, err := r.answerRetry(ctx, job); done || err != nil {
+			return res, err
+		}
+	}
+	return r.finishedPass(ctx, job)
 }
 
 // judgeAndPublish judges a new or waiting job. A job that is not admitted yet (or failed) ends this
@@ -386,6 +401,7 @@ func (r *HPCArgoWorkflowJobReconciler) endAttempt(ctx context.Context, job *hpcv
 		SiteJobID: run.SiteJobID, ExitCode: run.ExitCode, Outcome: reason, Tier: tier,
 		SettledNodeMinutes: used, WallMinutes: st.Wall, EndTime: end, QueueReplaced: run.QueueReplaced,
 		QueueReplacedCount: run.QueueReplacedCount})
+	setTimes(&job.Status.Attempts[len(job.Status.Attempts)-1], booking, run, r.now())
 	job.Status.Booking = nil
 	msg := settledWords(attempt, used)
 	if reason == hpcv1alpha1.ReasonIdle {

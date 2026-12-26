@@ -575,6 +575,7 @@ var _ = Describe("HPCArgoWorkflowJob serve mode", func() {
 		rj := runnerJob(got, 1)
 		orig := got.DeepCopy()
 		got.Status.PendingReason = hpcv1alpha1.ReasonSiteUnavailable
+		got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: false}
 		Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
 		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
 		reconcileOnce(j)
@@ -584,6 +585,52 @@ var _ = Describe("HPCArgoWorkflowJob serve mode", func() {
 		c := &batchv1.Job{}
 		Expect(client.IgnoreNotFound(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.CancelName(j.UID, 1, 0)}, c))).To(Succeed())
 		Expect(c.Name).To(BeEmpty())
+	})
+
+	It("should_sweep_a_stopped_job_whose_submit_may_have_reached_the_site_though_the_answer_was_lost_D04", func() {
+		for name, submit := range map[string]*hpcv1alpha1.SubmitStatus{
+			"sent":                            {Attempt: 1, Sent: true},
+			"a runner that does not say":      nil,
+			"said of an earlier attempt only": {Attempt: 7, Sent: false},
+		} {
+			By(name)
+			j := newServeJob(nil, nil)
+			_, got := reconcileOnce(j)
+			rj := runnerJob(got, 1)
+			orig := got.DeepCopy()
+			got.Status.PendingReason, got.Status.Submit = hpcv1alpha1.ReasonSiteUnavailable, submit
+			Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
+			Expect(k8sClient.Delete(ctx, got)).To(Succeed())
+			reconcileOnce(j)
+			gc(rj)
+			_, got = reconcileOnce(j)
+			Expect(got).NotTo(BeNil(), "the site may run its job")
+			Expect(got.Status.Sweep).NotTo(BeNil())
+			c := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.CancelName(j.UID, 1, 0)}, c)).To(Succeed())
+		}
+	})
+
+	It("should_sweep_a_stopped_job_whose_runner_sent_its_submit_while_it_was_being_stopped_D04", func() {
+		j := newServeJob(nil, nil)
+		_, got := reconcileOnce(j)
+		rj := runnerJob(got, 1)
+		say := func(sent bool) {
+			now := &hpcv1alpha1.HPCArgoWorkflowJob{}
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(j), now)).To(Succeed())
+			orig := now.DeepCopy()
+			now.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: sent}
+			Expect(k8sClient.Status().Patch(ctx, now, client.MergeFrom(orig))).To(Succeed())
+		}
+		say(false)
+		Expect(k8sClient.Delete(ctx, got)).To(Succeed())
+		_, got = reconcileOnce(j)
+		Expect(got.Status.Sweep).To(BeNil(), "nothing was sent when the stop began")
+		say(true)
+		gc(rj)
+		_, got = reconcileOnce(j)
+		Expect(got).NotTo(BeNil())
+		Expect(got.Status.Sweep).NotTo(BeNil())
 	})
 
 	It("does not cancel a job whose Workflow is the same and still running", func() {

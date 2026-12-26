@@ -171,6 +171,13 @@ spec:
                     format: int32
                     minimum: 1
                     type: integer
+                  cancelAcceptedAt:
+                    description: |-
+                      CancelAcceptedAt is when the site last took a cancel of this site job, or last showed the job live after that
+                      (PRD 2649 F-82). It is no proof that the job is over: the site's own end replaces it. When no one can ask the site for that end, the attempt is settled
+                      up to this time.
+                    format: date-time
+                    type: string
                   checkpoint:
                     description: |-
                       Checkpoint is what the job reported about the checkpoint copies it keeps (D-74, D-75): the newest
@@ -221,7 +228,8 @@ spec:
                     description: |-
                       CheckpointRef names the newest verified checkpoint copy the job left on the site's scratch, as
                       scratch://<tar path>#<sha256> (T-19). It is reported with every recoverable end (exit 85, wall time, node
-                      failure, pre-emption, idle kill). Without it a step is not continued from a checkpoint.
+                      failure, pre-emption, idle kill), and with the step's own error, which only a person's Retry continues from.
+                      Without it a step is not continued from a checkpoint.
                     type: string
                   endTime:
                     format: date-time

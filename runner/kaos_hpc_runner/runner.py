@@ -18,7 +18,7 @@ import urllib.request
 from . import image as imagemod
 from . import identity, jobscript, payloads, result, settings, staging, wallet
 from .logs import LogStreamer
-from .reporter import Reporter, checkpoint_uri
+from .reporter import CANCEL_ANNOTATION, Reporter, checkpoint_uri
 
 
 def checkpoint_every_seconds(context):
@@ -52,6 +52,8 @@ KEY_TRY_WAIT_S = 5
 # must say so before that counts as an answer.
 CANCEL_ONLY_BUDGET_S = 30 * 60
 CANCEL_ONLY_POLL_S = 10
+CANCEL_NOTE_S = 60         # how often it notes that the site took a cancel of a job that is still live
+LOST_SUBMIT_S = 60         # how long it looks for the job of a submit that was sent and never answered
 SITE_UNKNOWN_S = 10 * 60
 # A host's runner follows the host job past its step until the job itself is over; this is the margin
 # added to the job's time limit before it gives up waiting for that end.
@@ -362,6 +364,7 @@ class Runner:
         cfg = self.cfg
         lane = bool(cfg.reservation or (cfg.qos and cfg.qos != class_qos))
         why, resp = None, {}
+        self.reporter.note_submit(True)
         try:
             resp = self.slurm.submit(body)
             if not resp.get('job_id') and lane and lane_refusal(resp.get('errors')):
@@ -691,9 +694,11 @@ class Runner:
     def on_term(self, signum, frame):
         # SIGTERM is either a real cancel (D-04: the controller sets the cancel-requested annotation on
         # the job BEFORE it deletes this runner Job) or a disruption (eviction, drain, node loss).
-        # Real cancel: stop the site job, PENDING or RUNNING, and report it. Anything else, including a
-        # job that cannot be read: leave the site job alone and exit without a terminal report, so the
-        # replacement pod re-attaches by key.
+        # Real cancel: stop the site job, PENDING or RUNNING, and exit without a terminal report. The site has only
+        # taken the cancel (that is noted): when the job ends, and so what it used, is not known yet. The controller then sweeps:
+        # a cancel-only runner waits for the site's own end and reports its times (PRD 2649 AC-119), and tries the
+        # cancel again if the site did not take it. Anything else, including a job that cannot be read: leave the
+        # site job alone and exit without a terminal report, so the replacement pod re-attaches by key.
         cancel = False
         try:
             cancel = self.reporter.cancel_requested() is True
@@ -704,13 +709,11 @@ class Runner:
                 self.logs.finish()
             except Exception:
                 pass
-            if self.slurm.cancel(self.jid):
-                self.reporter.report(siteJobID=str(self.jid), state='CANCELLED', terminal=True)
-                sys.exit(0)
-            # The site did not take the cancel: CANCELLED would be a lie. No terminal report: the controller
-            # then sweeps (a cancel-only runner keeps trying and reports what the site confirms).
-            print('the site job %s could not be cancelled: leaving the confirmation to the controller\'s sweep'
-                  % self.jid, flush=True)
+            taken = self.slurm.cancel(self.jid)
+            if taken:
+                self.reporter.cancel_accepted(self.jid, self.starts.get(str(self.jid)))
+            print('the site job %s %s: leaving the confirmation of its end to the controller\'s sweep'
+                  % (self.jid, 'is being cancelled' if taken else 'could not be cancelled'), flush=True)
             sys.exit(143)
         print('SIGTERM without a cancel request: the site job %s is left alone for the next runner'
               % self.jid, flush=True)
@@ -777,6 +780,7 @@ class Runner:
                                 SITE_ACCESS_REFUSED, waited // 60, str(e)[:300]), 1)
                     settings.fail_start('%s: the site did not answer for %d min (last error: %s)' % (
                         SITE_UNAVAILABLE, waited // 60, str(e)[:300]), 1)
+                self.reporter.note_submit(False)     # a no-op once a submit was sent
                 word = SITE_ACCESS_REFUSED if refused else SITE_UNAVAILABLE
                 if word != shown:
                     self.reporter.pending_reason(word)
@@ -798,6 +802,7 @@ class Runner:
             print('the HPCArgoWorkflowJob %s/%s is gone: nothing to run' % (cfg.namespace, cfg.job_name),
                   flush=True)
             return 0
+        self.reporter.restore_submit(job.get('status') or {})
         run = (job.get('status') or {}).get('run') or {}
         if int(run.get('attempt') or 0) == cfg.attempt:
             self.reporter.restore_replacements(run)
@@ -812,6 +817,11 @@ class Runner:
         if int(run.get('attempt') or 0) == cfg.attempt and run.get('terminal'):
             print('attempt %d already reported its end (%s): nothing to do' % (cfg.attempt, run.get('state')),
                   flush=True)
+            return 0
+        if CANCEL_ANNOTATION in ((job.get('metadata') or {}).get('annotations') or {}):
+            # A pod started after the stop (the first one was drained, or has just cancelled the site job): it submits
+            # nothing. The controller deletes this runner Job and sweeps.
+            print('the job is being cancelled: nothing is submitted', flush=True)
             return 0
         print('HPC job %s/%s: attempt %d' % (cfg.namespace, cfg.job_name, cfg.attempt), flush=True)
         problem = image_problem(cfg.image)
@@ -903,21 +913,38 @@ class Runner:
         if mine and run.get('terminal'):
             print('attempt %d already reported its end (%s): nothing to cancel' % (cfg.attempt, run.get('state')), flush=True)
             return 0
-        prev = str(run['siteJobID']) if mine and run.get('siteJobID') else None
+        if not mine:
+            run = {}        # an earlier attempt's report: its job id and its start are not this attempt's
+        self.reporter.restore_replacements(run)     # the one report rewrites every run field: keep what was reported
+        self.reporter.restore_staging(run)
+        self.reporter.gpu_util = run.get('gpuUtilization')
+        prev = str(run['siteJobID']) if run.get('siteJobID') else None
+        self.reporter.restore_submit(job.get('status') or {})
+        look_until = self.clock() + (LOST_SUBMIT_S if self.reporter.submit_sent else 0)
         deadline = self.clock() + CANCEL_ONLY_BUDGET_S
-        unknown_since = None
+        unknown_since, note_next = None, 0
+        taken = prev if run.get('cancelAcceptedAt') else None      # the site job whose cancel the site once took
         while True:
             try:
                 active = self.slurm.find_active()
                 jid = str(active) if active is not None else prev
                 if jid is None:
                     # A submit whose answer was lost may have run and ended unreported: settle it from accounting.
-                    fin = self.slurm.find_finished()
+                    fin = self.slurm.find_finished(cancelled=True)
                     jid = str(fin['job_id']) if fin is not None else None
+                prev = jid                            # once found it stays the job to follow, also when it is over
                 if jid is None:
-                    return self.report_swept('-', 'NOT_SUBMITTED', None, None, run)
-                if active is not None:
-                    self.slurm.cancel(jid)
+                    if self.clock() < look_until:     # the site may still be taking the submit in
+                        self.sleep(CANCEL_ONLY_POLL_S)
+                        continue
+                    return self.report_swept('-', 'NOT_SUBMITTED', None, None)
+                if active is not None and self.slurm.cancel(jid):
+                    taken = jid
+                if active is not None and taken == jid and self.clock() >= note_next:
+                    # Again while the site shows the job live, also when this cancel failed: the controller must not
+                    # take it for over. Not before the site took one: the note says that it did.
+                    self.reporter.cancel_accepted(jid)
+                    note_next = self.clock() + CANCEL_NOTE_S
                 rec = {}
                 try:
                     rec = self.slurm.accounting(jid)
@@ -927,13 +954,13 @@ class Runner:
                 st = (rec.get('state') or {}).get('current') or []
                 if st and any(x in TERMINAL for x in st):
                     rc = ((rec.get('exit_code') or {}).get('return_code') or {}).get('number')
-                    return self.report_swept(jid, ','.join(st), rc, rec, run)
+                    return self.report_swept(jid, ','.join(st), rc, rec)
                 if st or active is not None:
                     unknown_since = None          # the site knows the job: it is not over yet
                 else:
                     unknown_since = unknown_since if unknown_since is not None else self.clock()
                     if self.clock() - unknown_since >= SITE_UNKNOWN_S:
-                        return self.report_swept(jid, 'SITE_UNKNOWN', None, None, run)
+                        return self.report_swept(jid, 'SITE_UNKNOWN', None, None)
             except SystemExit:
                 raise
             except Exception as e:
@@ -943,12 +970,24 @@ class Runner:
                     prev or '?', CANCEL_ONLY_BUDGET_S // 60), 1)
             self.sleep(CANCEL_ONLY_POLL_S)
 
-    def report_swept(self, jid, state, rc, rec, run):
-        """The one terminal report of a cancel-only runner. Times are the site's; a start the dead runner had
-        already reported is kept when the site gives none."""
+    def report_swept(self, jid, state, rc, rec):
+        """The one terminal report of a cancel-only runner. Times are the site's; a start the dead runner had already
+        reported is kept when the site gives none, and the end is then when the site took the cancel. A site's start
+        that is not before its end is no start: Slurm may give a job cancelled in the queue the same time for both."""
+        job = self.reporter.get_job()
+        status = (job or {}).get('status') or {}
+        if job is None or int(status.get('attempt') or 1) > self.cfg.attempt:
+            print('cancel-only: attempt %d is no longer the current one: no report' % self.cfg.attempt, flush=True)
+            return 0
+        run = status.get('run') or {}
+        if int(run.get('attempt') or 0) != self.cfg.attempt:
+            run = {}
         start = site_time(rec, 'start') if rec else None
-        end = (site_time(rec, 'end') if rec else None) or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock()))
-        if not start and state != 'NOT_SUBMITTED':
+        end = ((site_time(rec, 'end') if rec else None) or run.get('cancelAcceptedAt')
+               or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock())))
+        if start and start >= end:
+            start = None
+        elif not start and state != 'NOT_SUBMITTED':
             start = run.get('startTime')
         print('cancel-only: site job', jid, 'is', state, flush=True)
         self.reporter.report(must=True, siteJobID=jid if jid != '-' else None, state=state, exitCode=rc,
@@ -1241,15 +1280,17 @@ class Runner:
             # D-72: the job ended a hung step; the controller records Failed/Idle and, in its event, the
             # last lines the step wrote (printed above from the same log).
             fields['lastLog'] = self.logs.tail_text() or None
-        recoverable = (rc in (CHECKPOINT_EXIT, IDLE_EXIT) or any(x in RECOVERABLE for x in st)) \
-            and not any(x in st for x in ('COMPLETED', 'CANCELLED'))
-        if recoverable:
-            # D-75: every end the step did not cause (and the step's own exit 85) is reported with the newest
-            # checkpoint copy, if the job left one. The controller decides: continue from it, re-run, or end.
+        recoverable = rc in (CHECKPOINT_EXIT, IDLE_EXIT) or any(x in RECOVERABLE for x in st)
+        if not any(x in st for x in ('COMPLETED', 'CANCELLED')):
+            # D-75: every end but a success and a cancel is reported with the newest checkpoint copy, if the job
+            # left one. The controller decides: continue from it, re-run, or end. The step's own error always ends
+            # the job; its copy is there for a person's Retry (PRD 2649 F-80).
             ckpt = self.checkpoint_of(job, 4 if rc == CHECKPOINT_EXIT else 1)
             if ckpt:
-                print('the job left a checkpoint copy (%s) - the controller decides whether the step continues'
-                      % (ckpt['info'].get('progressText') or ckpt['sha'][:12]), flush=True)
+                print('the job left a checkpoint copy (%s) - %s'
+                      % (ckpt['info'].get('progressText') or ckpt['sha'][:12],
+                         'the controller decides whether the step continues' if recoverable
+                         else 'a Retry of the run continues from it'), flush=True)
                 fields.update(checkpointRef=checkpoint_uri(ckpt), checkpoint=ckpt['info'])
             elif rc == CHECKPOINT_EXIT:
                 # The comment is all the runner has: the scratch store is out of its reach (the staging key

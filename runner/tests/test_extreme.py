@@ -268,6 +268,64 @@ def test_should_wait_for_an_unreachable_site_and_then_submit_without_failing(rig
     assert reasons[0] == "SiteUnavailable" and reasons[1] is None
 
 
+def _submit_notes(rig):
+    return [p[2]["status"]["submit"] for p in rig.kube.patches() if "submit" in p[2]["status"]]
+
+
+def test_should_say_that_nothing_was_sent_while_only_the_search_fails_and_that_a_submit_leaves_before_it_does(rig):
+    """D-04: the controller skips the sweep of a stopped job only on this word."""
+    class Watched(SiteDownAtStart):
+        def submit(self, body):
+            self.at_submit = _submit_notes(rig)[-1]
+            return super().submit(body)
+    slurm = Watched(3, urllib.error.URLError("connection refused"), {"5001": [acc("COMPLETED")]})
+    rig.make(slurm)
+    rig.runner.sleep = lambda s: None
+    assert rig.runner.run() == 0
+    assert _submit_notes(rig) == [{"attempt": 1, "sent": False}, {"attempt": 1, "sent": True}]
+    assert slurm.at_submit == {"attempt": 1, "sent": True}, "written before the request leaves"
+
+
+def test_should_never_take_back_that_a_submit_was_sent(rig):
+    """The answer of the submit is lost and the site stays down: the pending reason alone reads like 'not submitted'."""
+    class Lost(FakeSlurm):
+        def submit(self, body):
+            super().submit(body)
+            raise socket.timeout("read timed out")
+
+        def find_active(self):
+            if self.submitted:
+                raise urllib.error.URLError("connection refused")
+            return None
+    rig.make(Lost({}), HPC_SITE_WAIT_MAX_S="300")
+    rig.runner.sleep = lambda s: None
+    with pytest.raises(SystemExit):
+        rig.runner.run()
+    assert _submit_notes(rig) == [{"attempt": 1, "sent": True}]
+
+
+def test_a_replacement_pod_keeps_the_word_of_the_pod_before_it(rig):
+    slurm = SiteDownAtStart(10 ** 6, urllib.error.URLError("connection refused"), {})
+    rig.make(slurm, status={"submit": {"attempt": 1, "sent": True}}, HPC_SITE_WAIT_MAX_S="300")
+    rig.runner.sleep = lambda s: None
+    with pytest.raises(SystemExit):
+        rig.runner.run()
+    assert _submit_notes(rig) == []
+
+
+def test_should_send_no_submit_that_it_could_not_note(rig):
+    slurm = FakeSlurm({})
+    rig.make(slurm)
+
+    def refuse(status):
+        raise OSError("the API server is away")
+    rig.runner.reporter.patch = refuse
+    rig.runner.sleep = rig.runner.reporter.sleep = lambda s: None
+    with pytest.raises(SystemExit) as e:
+        rig.runner.run()
+    assert e.value.code == 1 and slurm.submitted == []
+
+
 def test_should_back_off_between_asks_up_to_a_ceiling(rig):
     slurm = SiteDownAtStart(12, socket.timeout("t"), {"5001": [acc("COMPLETED")]})
     rig.make(slurm)
@@ -625,6 +683,114 @@ def test_cancel_only_should_cancel_the_active_site_job_and_report_what_the_site_
     assert run["attempt"] == 1
 
 
+def test_cancel_only_should_report_the_sites_times_of_a_job_the_stopped_runner_had_cancelled(rig):
+    """PRD 2649 AC-119: the runner cancelled the job and reported nothing; accounting shows it RUNNING a little longer."""
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z",
+             "queueReplaced": [{"oldSiteJobID": "5000", "newSiteJobID": "5001", "reason": "Replanned"}],
+             "queueReplacedCount": 1, "staged": [{"repo": "data", "commit": "c1", "kind": "first"}],
+             "gpuUtilization": [{"index": 0, "maxPercent": 90}]}
+    slurm = Sweepable({"5001": [acc("RUNNING", end=0), acc("CANCELLED", start=1762300800, end=1762300830)]}, active=None)
+    rig.make(slurm, status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["state"], run["terminal"]) == ("CANCELLED", True)
+    assert (run["startTime"], run["endTime"]) == ("2025-11-05T00:00:00Z", "2025-11-05T00:00:30Z")
+    for kept in ("queueReplaced", "queueReplacedCount", "staged", "gpuUtilization"):
+        assert run[kept] == known[kept], "the report writes every field: %s must not be lost" % kept
+
+
+@pytest.mark.parametrize("start", [1762300830, 1762387200, 0, 4294967294])
+def test_cancel_only_should_give_no_start_for_a_job_cancelled_in_the_queue(rig, start):
+    """Slurm may give such a job its cancel time, an estimate or NO_VAL as start: it never ran and costs nothing."""
+    slurm = Sweepable({"5001": [acc("CANCELLED", start=start, end=1762300830)]}, active=None)
+    rig.make(slurm, status={"run": {"attempt": 1, "siteJobID": "5001", "state": "PENDING"}})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert run.get("startTime") is None and run["endTime"] == "2025-11-05T00:00:30Z" and run["terminal"] is True
+
+
+def test_cancel_only_should_not_charge_the_second_queue_wait_of_a_requeued_job(rig):
+    """The site put a job that had run back in its queue; it is stopped there. The site gives start = end."""
+    slurm = Sweepable({"5001": [acc("CANCELLED", start=1762300830, end=1762300830)]}, active=None)
+    rig.make(slurm, status={"run": {"attempt": 1, "siteJobID": "5001", "state": "PENDING", "startTime": "2025-11-04T00:00:00Z"}})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    assert rig.kube.run.get("startTime") is None and rig.kube.run["terminal"] is True
+
+
+def test_cancel_only_should_say_again_that_the_cancel_was_taken_while_the_site_shows_the_job_live(rig):
+    """The controller gives a taken cancel up after a quarter of an hour, counted from the last one."""
+    class Slow(Sweepable):
+        def cancel(self, jid):
+            self.cancelled.append(str(jid))
+            return super().cancel(jid) if len(self.cancelled) >= 30 else True
+    slurm = Slow({"5001": [acc("RUNNING")]}, active="5001")
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z"}
+    rig.make(slurm, status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    notes = [p[2]["status"]["run"] for p in rig.kube.patches() if p[2]["status"]["run"].get("cancelAcceptedAt")]
+    assert 4 <= len(notes) <= 6, "about one a minute over five minutes"
+    assert all(set(n) == {"attempt", "cancelAcceptedAt"} for n in notes), "nothing else is touched"
+    assert rig.kube.run["terminal"] is True and rig.kube.run["endTime"] == "2025-11-05T00:03:20Z", "the site's end wins"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_cancel_only_should_keep_the_stop_open_while_the_job_is_live_and_later_cancels_fail(rig, accepted):
+    """One cancel was taken, the next ones fail and the job still runs: without a new time the controller gives up.
+    A cancel that was never taken is never noted."""
+    class Failing(Sweepable):
+        def cancel(self, jid):
+            self.cancelled.append(str(jid))
+            return super().cancel(jid) if len(self.cancelled) >= 30 else False
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z"}
+    if accepted:
+        known["cancelAcceptedAt"] = "2025-11-05T00:01:00Z"
+    slurm = Failing({"5001": [acc("RUNNING")]}, active="5001")
+    rig.make(slurm, status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    notes = [p for p in rig.kube.patches() if p[2]["status"]["run"].get("cancelAcceptedAt")]
+    assert 4 <= len(notes) <= 6 if accepted else len(notes) == 1, "only the last cancel was taken in the other case"
+    assert rig.kube.run["endTime"] == "2025-11-05T00:03:20Z", "the site's end wins"
+
+
+def test_cancel_only_should_end_a_job_the_site_forgot_when_its_cancel_was_taken(rig):
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z",
+             "cancelAcceptedAt": "2025-11-05T00:05:00Z"}
+    rig.make(Sweepable({}, active=None), status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["state"], run["startTime"], run["endTime"]) == ("SITE_UNKNOWN", known["startTime"], known["cancelAcceptedAt"])
+
+
+def test_cancel_only_should_not_write_over_the_attempt_after_a_retry(rig):
+    """The controller gave the end up and the run was retried while this runner still asked the site."""
+    slurm = Sweepable({"5001": [acc("CANCELLED")]}, active=None)
+    rig.make(slurm, status={"attempt": 2, "run": {"attempt": 2, "siteJobID": "5002", "state": "RUNNING"}})
+    slurm.active = "5001"
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    assert rig.kube.patches() == []
+
+
+def test_cancel_only_should_never_take_the_times_of_an_earlier_attempt(rig):
+    """PRD 2649 F-80, F-82: attempt 2 is stopped before it reported; status.run still holds attempt 1's times."""
+    slurm = Sweepable({}, active="5002")
+    slurm.cancel = lambda jid: slurm.jobs.update({"5002": [acc("CANCELLED", start=0, end=1762301000)]})
+    old = {"attempt": 1, "siteJobID": "5001", "state": "FAILED", "exitCode": 1, "terminal": True,
+           "startTime": "2025-11-05T00:00:00Z", "endTime": "2025-11-05T00:01:00Z", "queueReplacedCount": 2}
+    rig.make(slurm, status={"attempt": 2, "run": old}, KAOS_ATTEMPT="2")
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["attempt"], run["siteJobID"], run["state"]) == (2, "5002", "CANCELLED")
+    assert run.get("startTime") is None and run["endTime"] == "2025-11-05T00:03:20Z" and not run.get("queueReplacedCount")
+
+
 def test_cancel_only_should_report_a_job_that_ended_by_itself_without_cancelling_it(rig):
     slurm = Sweepable({"5001": [acc("COMPLETED")]}, active=None)
     rig.make(slurm, status={"run": {"attempt": 1, "siteJobID": "5001", "state": "RUNNING"}})
@@ -673,6 +839,41 @@ def test_cancel_only_should_not_call_a_job_unknown_while_the_site_still_lists_it
     _ticking(rig.runner)
     assert rig.runner.cancel_only() == 0
     assert rig.kube.run["state"] == "CANCELLED" and len(slurm.cancelled) >= 100, "it kept cancelling until the site agreed"
+
+
+def test_cancel_only_should_look_a_minute_for_the_job_of_a_submit_that_was_never_answered(rig):
+    class Late(Sweepable):
+        asked = 0
+
+        def find_active(self):
+            self.asked += 1
+            if self.asked == 4:
+                self.active = "5001"
+            return self.active
+    slurm = Late({"5001": [acc("PENDING")]}, active=None)
+    rig.make(slurm, status={"submit": {"attempt": 1, "sent": True}})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    assert slurm.cancelled == ["5001"] and rig.kube.run["state"] == "CANCELLED" and rig.kube.run["siteJobID"] == "5001"
+
+
+def test_cancel_only_should_say_not_submitted_when_a_minute_shows_no_job(rig):
+    rig.make(Sweepable({}, active=None), status={"submit": {"attempt": 1, "sent": True}})
+    sleeps = _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    assert rig.kube.run["state"] == "NOT_SUBMITTED" and sum(sleeps) == 60
+
+
+def test_cancel_only_should_find_an_unreported_job_that_was_already_cancelled(rig):
+    """The first cancel-only runner cancelled it and died before its report: the job still used the node."""
+    slurm = Sweepable({}, active=None)
+    slurm.finished = ("5001",)
+    rig.make(slurm, status={})
+    slurm.jobs["5001"] = [dict(acc("CANCELLED", start=1762300800, end=1762301000), name=rig.cfg.job_site_name)]
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["siteJobID"], run["state"], run["endTime"]) == ("5001", "CANCELLED", "2025-11-05T00:03:20Z")
 
 
 def test_cancel_only_should_report_not_submitted_when_there_is_nothing_to_cancel(rig):

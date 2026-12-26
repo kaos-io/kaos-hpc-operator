@@ -556,8 +556,21 @@ def test_every_recoverable_end_reports_the_copy_the_job_left(rig, state, rc):
     assert rig.kube.run["checkpointRef"].endswith("#" + CID) and rig.kube.run["checkpoint"]["progressValues"] == [3, 40]
 
 
-@pytest.mark.parametrize("state,rc", [("FAILED", 1), ("OUT_OF_MEMORY", None), ("CANCELLED", 85), ("COMPLETED", 0)])
-def test_the_steps_own_error_a_cancel_or_a_success_is_never_reported_with_a_copy(rig, state, rc):
+@pytest.mark.parametrize("state,rc", [("FAILED", 1), ("OUT_OF_MEMORY", None)])
+def test_the_steps_own_error_is_reported_with_its_copy_for_a_retry(rig, capsys, state, rc):
+    # PRD 2649 F-80, AC-114. The controller never continues it by itself (PRD kaos#1911 D-74).
+    slurm = FakeSlurm({"5001": [acc(state, rc=rc, comment=_ckpt_comment())]})
+    rig.make(slurm)
+    rig.runner.run()
+    assert len(slurm.submitted) == 1, "the runner repeats nothing"
+    assert rig.kube.run["terminal"] is True and rig.kube.run["state"] == state
+    assert rig.kube.run["checkpointRef"].endswith("#" + CID) and rig.kube.run["checkpoint"]["progressValues"] == [3, 40]
+    out = capsys.readouterr().out
+    assert "a Retry of the run continues from it" in out and "the controller decides whether" not in out
+
+
+@pytest.mark.parametrize("state,rc", [("CANCELLED", 85), ("COMPLETED", 0)])
+def test_a_cancel_or_a_success_is_never_reported_with_a_copy(rig, state, rc):
     slurm = FakeSlurm({"5001": [acc(state, rc=rc, comment=_ckpt_comment())]})
     rig.make(slurm)
     rig.runner.run()
@@ -613,7 +626,7 @@ def test_a_skipped_periodic_copy_is_reported_while_the_job_runs(rig):
     slurm = FakeSlurm({"5001": [acc("RUNNING", comment=_ckpt_comment(info=info)), acc("COMPLETED")]})
     rig.make(slurm)
     rig.runner.run()
-    running = [c[2]["status"]["run"] for c in rig.kube.patches() if c[2]["status"]["run"].get("state") == "RUNNING"]
+    running = [c[2]["status"]["run"] for c in rig.kube.patches() if c[2]["status"].get("run", {}).get("state") == "RUNNING"]
     assert running and running[0]["checkpoint"]["skippedReason"].startswith("skipped the periodic copy")
 
 
@@ -625,7 +638,7 @@ def test_a_pull_failure_resubmits_with_fresh_credentials_within_the_same_attempt
     rig.runner.run()
     assert len(slurm.submitted) == 2 and rig.kube.run["siteJobID"] == "5002" and rig.kube.run["attempt"] == 1
     assert "pull failed - resubmitting" in capsys.readouterr().out
-    first = next(c for c in rig.kube.patches() if c[2]["status"]["run"]["siteJobID"] == "5001")
+    first = next(c for c in rig.kube.patches() if c[2]["status"].get("run", {}).get("siteJobID") == "5001")
     assert first[2]["status"]["run"]["terminal"] is None, "a resubmit does not end the attempt"
     assert rig.kube.run["terminal"] is True and rig.kube.run["state"] == "COMPLETED"
 
@@ -898,13 +911,41 @@ def _term(rig, slurm, cancel, state="PENDING"):
 
 
 @pytest.mark.parametrize("state", ["PENDING", "RUNNING"])
-def test_sigterm_with_a_cancel_request_stops_the_site_job_and_reports_it(rig, state):
+def test_sigterm_with_a_cancel_request_stops_the_site_job_and_leaves_its_end_to_the_sweep(rig, state):
+    """PRD 2649 AC-119: the site has only taken the cancel. A terminal report now would erase the known start and
+    end the controller's check before the site gave the job's times."""
     slurm = FakeSlurm({}, live={"5001": {"job_state": [state]}})
     r = _term(rig, slurm, True)
+    known = {"attempt": 1, "siteJobID": "5001", "state": state, "startTime": "2025-11-05T00:00:00Z", "logOffset": 7,
+             "checkpoint": {"digest": "d1"}, "gpuUtilization": [{"gpu": 0, "last": 10, "max": 90}]}
+    r.kube.job["status"] = {"run": dict(known)}
     with pytest.raises(SystemExit) as e:
         r.runner.on_term(15, None)
-    assert e.value.code == 0 and slurm.cancelled == ["5001"]
-    assert r.kube.run["state"] == "CANCELLED" and r.kube.run["terminal"] is True
+    assert e.value.code == 143 and slurm.cancelled == ["5001"]
+    run = r.kube.run
+    assert run.pop("cancelAcceptedAt"), "the controller learns that the site took the cancel"
+    assert run == known, "all other fields stay, and nothing says the job is over"
+
+
+def test_the_accepted_cancel_of_an_attempt_that_never_reported_takes_nothing_from_the_earlier_attempt(rig):
+    r = rig.make(FakeSlurm({}, live={"5002": {"job_state": ["RUNNING"]}}), KAOS_ATTEMPT="2")
+    r.runner.jid = "5002"
+    r.kube.job["metadata"]["annotations"] = {"hpc.kaos.io/cancel-requested": "2026-11-06T10:00:00Z"}
+    r.kube.job["status"] = {"attempt": 2, "run": {"attempt": 1, "siteJobID": "5001", "state": "FAILED", "terminal": True,
+                                                  "exitCode": 1, "startTime": "2025-11-05T00:00:00Z"}}
+    with pytest.raises(SystemExit):
+        r.runner.on_term(15, None)
+    run = r.kube.run
+    assert run.pop("cancelAcceptedAt")
+    assert run == {"attempt": 2, "siteJobID": "5002"}
+
+
+def test_a_runner_pod_started_after_the_stop_submits_nothing(rig):
+    """The stopped pod cancelled the site job; a replacement of it must not start another one."""
+    r = rig.make(FakeSlurm({}))
+    r.kube.job["metadata"]["annotations"] = {"hpc.kaos.io/cancel-requested": "2026-11-06T10:00:00Z"}
+    assert r.runner.run() == 0
+    assert r.slurm.submitted == [] and r.kube.patches() == []
 
 
 def test_sigterm_without_a_cancel_request_leaves_the_site_job_for_the_next_runner(rig):
@@ -931,7 +972,7 @@ def test_a_cancel_check_that_works_on_a_retry_still_cancels(rig):
     r.kube.fail = [500]
     with pytest.raises(SystemExit) as e:
         r.runner.on_term(15, None)
-    assert e.value.code == 0 and slurm.cancelled == ["5001"]
+    assert e.value.code == 143 and slurm.cancelled == ["5001"]
 
 
 def test_sigterm_during_staging_just_exits(rig):

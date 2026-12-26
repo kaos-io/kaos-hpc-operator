@@ -124,6 +124,11 @@ func (r *HPCArgoWorkflowJobReconciler) failSiteWait(ctx context.Context, job *hp
 	if err := r.endSiteWait(ctx, job); err != nil { // drops the condition in its own write
 		return err
 	}
+	if job.Status.Booking != nil && hadRunner(job) && !nothingSubmitted(job) {
+		// Its runner Job is gone and may have sent a submit before: the site must say that no job of it runs (D-04).
+		return r.beginSweep(ctx, job, hpcv1alpha1.PhaseFailed, hpcv1alpha1.ReasonSiteUnavailable,
+			fmt.Sprintf("the HPC site %s did not answer for more than %s", site.Spec.Site, max))
+	}
 	if job.Status.Booking != nil {
 		return r.failAttempt(ctx, job, site, hpcv1alpha1.PhaseFailed, hpcv1alpha1.ReasonSiteUnavailable,
 			hpcv1alpha1.ReasonSiteUnavailable, msg)
