@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -320,18 +321,26 @@ var _ = Describe("HPCArgoWorkflowJob extreme cases", func() {
 			Expect(runnerJob(got).DeletionTimestamp).To(BeNil(), "the runner keeps watching the site job")
 		}
 		// stopThroughTheRunner: the grace is over; the runner Job is deleted first, its SIGTERM cancels the
-		// site job and reports it; the attempt is then settled and the booking released.
+		// site job and notes that the site took the cancel. No cancel-only runner can be built without the HPCSite, so
+		// after a short wait the attempt is settled up to that time and the booking released.
 		stopThroughTheRunner := func(j *hpcv1alpha1.HPCArgoWorkflowJob, rj *batchv1.Job, why string) {
 			res, got := reconcileOnce(j)
 			Expect(res.RequeueAfter).To(Equal(CancelPoll), "the runner Job is deleted first")
 			Expect(got.Annotations).To(HaveKey(hpcv1alpha1.CancelRequestedAnnotation))
 			Expect(got.Status.Phase).NotTo(Equal(hpcv1alpha1.PhaseRefused), "a live site job is never abandoned as Refused")
 			gc(rj)
-			start := got.Status.Run.StartTime
-			end := metav1.NewTime(clock)
-			report(j, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "800", State: "CANCELLED", StartTime: start, EndTime: &end, Terminal: true})
+			run := *got.Status.Run
+			run.CancelAcceptedAt = &metav1.Time{Time: clock.Truncate(time.Second)}
+			report(j, run)
+			_, got = reconcileOnce(j)
+			Expect(got.Status.Phase.Terminal()).To(BeFalse(), "the HPCSite may come back")
+			clock = clock.Add(SweepNoSiteWait + time.Second)
 			_, got = reconcileOnce(j)
 			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+			Expect(got.Status.Message).NotTo(ContainSubstring("may still be running"))
+			Expect(got.Status.Attempts[0].StepEndTime.Unix()).To(Equal(run.CancelAcceptedAt.Unix()))
+			ran := int64(math.Ceil(run.CancelAcceptedAt.Sub(run.StartTime.Time).Minutes()))
+			Expect(got.Status.Attempts[0].SettledNodeMinutes).To(Equal(ran), "up to the cancel, not to now")
 			Expect(got.Status.Message).To(ContainSubstring(why))
 			Expect(got.Status.Booking).To(BeNil(), "the booking is released")
 			Expect(got.Status.Attempts).To(HaveLen(1), "and the attempt is settled")
@@ -538,6 +547,45 @@ var _ = Describe("HPCArgoWorkflowJob extreme cases", func() {
 				events = append(events, <-rec.Events)
 			}
 			Expect(events).To(ContainElement(ContainSubstring("SiteJobUnconfirmed")))
+		})
+
+		It("should_end_a_stop_the_site_took_a_quarter_of_an_hour_later_when_its_end_cannot_be_confirmed_AC119", func() {
+			newSite(100)
+			j, rj := liveJob() // it runs since 15 minutes
+			began := clock.Truncate(time.Second)
+			taken := func(at time.Time) {
+				run := *get(j).Status.Run
+				run.CancelAcceptedAt = &metav1.Time{Time: at}
+				report(j, run)
+			}
+			Expect(k8sClient.Delete(ctx, get(j))).To(Succeed())
+			reconcileOnce(j)
+			gc(rj)
+			taken(began)
+			reconcileOnce(j)
+			reconcileOnce(j)
+			cancelRunner(j, 0) // accounting is down, or the login secret is gone: it never reports an end
+			clock = began.Add(SweepAcceptedWait - time.Minute)
+			_, got := reconcileOnce(j)
+			Expect(got.Status.Booking).NotTo(BeNil(), "the site can still be asked")
+
+			// The site still lists the job as live: the cancel-only runner cancels it again and says when.
+			taken(began.Add(10 * time.Minute))
+			clock = began.Add(SweepAcceptedWait + 5*time.Minute)
+			_, got = reconcileOnce(j)
+			Expect(got.Status.Booking).NotTo(BeNil(), "a job the site shows live is not given up")
+
+			clock = began.Add(10*time.Minute + SweepAcceptedWait + time.Second)
+			_, got = reconcileOnce(j)
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+			Expect(got.Status.Booking).To(BeNil())
+			Expect(*got.Status.SettledNodeMinutes).To(Equal(int64(25)), "15 before the stop and 10 until the last cancel, not until now")
+			Expect(got.Status.Message).To(And(ContainSubstring("the site took the cancel"), Not(ContainSubstring("may still be running"))))
+			c := &batchv1.Job{}
+			err := k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.CancelName(j.UID, 1, 0)}, c)
+			Expect(err != nil || c.DeletionTimestamp != nil).To(BeTrue(), "its cancel-only runner has nothing left to say")
+			reconcileOnce(j)
+			Expect(get(j)).To(BeNil(), "the finalizer is dropped")
 		})
 
 		It("should_sweep_a_failed_runner_that_never_reported_a_site_job_because_it_may_have_submitted", func() {

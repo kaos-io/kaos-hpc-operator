@@ -16,7 +16,7 @@ import urllib.request
 
 K8S_SA = '/var/run/secrets/kubernetes.io/serviceaccount'
 K8S_API = 'https://kubernetes.default.svc'
-RUN_FIELDS = ('attempt', 'siteJobID', 'state', 'exitCode', 'startTime', 'endTime', 'terminal',
+RUN_FIELDS = ('attempt', 'siteJobID', 'state', 'exitCode', 'startTime', 'endTime', 'cancelAcceptedAt', 'terminal',
               'hostSiteJobID', 'slot', 'hostJobOpen', 'hostJobEndTime', 'checkpointRef', 'checkpoint', 'logOffset', 'lastLog', 'message',
               'gpuUtilization', 'staged', 'queueReplaced', 'queueReplacedCount')
 QUEUE_REPLACED_KEPT = 5   # status.run.queueReplaced keeps the newest; queueReplacedCount counts all
@@ -143,6 +143,28 @@ class Reporter:
             print('HPC job: the end of the site job could not be reported', flush=True)
             sys.exit(1)
         return False
+
+    def cancel_accepted(self, jid, start=None):
+        """The site took a cancel of site job jid now: written into status.run, which is not terminal by it and keeps
+        its other fields. When no one can ask the site for the job's end, the controller settles up to this time.
+        Best effort: without it the controller waits longer for the site's word."""
+        note = {'cancelAcceptedAt': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+        for n in range(3):
+            try:
+                status = self.kube('GET', self.path(), timeout=5).get('status') or {}
+                run = status.get('run') or {}
+                mine = int(run.get('attempt') or 0) == self.attempt
+                if int(status.get('attempt') or 1) > self.attempt or (mine and run.get('terminal')):
+                    return
+                if mine and str(run.get('siteJobID')) == str(jid):
+                    self.patch({'run': dict(note, attempt=self.attempt)})
+                    return
+                # status.run is about another job (an earlier attempt's, or a replaced one): it is written whole.
+                if self.report(siteJobID=str(jid), startTime=start, **note):
+                    return
+            except Exception as e:
+                print('HPC job: the accepted cancel was not written (%s)' % e, flush=True)
+            self.sleep(1)
 
     def restore_replacements(self, run):
         """A restarted runner of the same attempt carries on from what the earlier one reported."""

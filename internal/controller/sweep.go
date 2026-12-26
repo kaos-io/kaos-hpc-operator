@@ -24,6 +24,9 @@ import (
 // (the runner image with --cancel-only): it adopts the site job by key, cancels it with retries, and reports
 // its final state. The attempt is then settled from that report and the booking released.
 //
+// A stop whose cancel the site took is not held that long (PRD 2649 F-82): the job is ending, only its end is not known.
+// After SweepAcceptedWait it is settled up to that cancel (run.cancelAcceptedAt).
+//
 // Decision rule when the site never answers: the booking is kept while cancel-only runners are retried (each
 // is bounded by its own budget and deadline). After SweepGiveUp (default 6 h) from the start of the sweep the
 // controller decides without proof: the attempt is settled up to now (conservative: never zero for a job that
@@ -34,6 +37,13 @@ import (
 const (
 	// DefaultSweepGiveUp is how long a sweep waits for the site's confirmation.
 	DefaultSweepGiveUp = 6 * time.Hour
+	// SweepAcceptedWait is how long the site is asked for the end of a job whose cancel it took. It counts from the last
+	// cancel the site took (a job it still shows live is cancelled again, which moves it) or from the start of the
+	// sweep, whichever is later. A cancel-only runner needs up to 10 minutes to learn that the site does not know the
+	// job, plus its own start, so a site that answers is always heard first.
+	SweepAcceptedWait = 15 * time.Minute
+	// SweepNoSiteWait is the same wait when there is no HPCSite: no one can ask then. It only covers a short gap.
+	SweepNoSiteWait = time.Minute
 	// SweepPoll is how often a sweep looks at its cancel-only runner Job.
 	SweepPoll = 5 * time.Second
 	// DefaultSiteMissingGrace is how long a booked job survives its HPCSite (or project label) being gone.
@@ -132,6 +142,22 @@ func (r *HPCArgoWorkflowJobReconciler) continueSweep(ctx context.Context, job *h
 	if run := job.Status.Run; run != nil && current(run, job.Status.Attempt) && run.Terminal {
 		return ctrl.Result{}, r.finishSweep(ctx, job, site, sw.Message+"; the site confirmed that its job ended ("+run.State+")")
 	}
+	if at := cancelAccepted(job, r.now()); at != nil {
+		wait, asked := SweepAcceptedWait, sw.Since.Time
+		if site == nil || job.Status.Site == nil {
+			wait = SweepNoSiteWait
+		}
+		if at.After(asked) {
+			asked = at.Time
+		}
+		if r.now().Sub(asked) >= wait {
+			if err := r.stopCancelRunner(ctx, job); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.finishSweep(ctx, job, site, sw.Message+"; the site took the cancel of its job "+siteJobIDOf(job)+
+				" at "+at.UTC().Format(time.RFC3339)+" but its end could not be confirmed (settled up to then)")
+		}
+	}
 	if age := r.now().Sub(sw.Since.Time); age >= r.sweepGiveUp() {
 		id := ""
 		if job.Status.Run != nil {
@@ -161,6 +187,25 @@ func (r *HPCArgoWorkflowJobReconciler) continueSweep(ctx context.Context, job *h
 		return ctrl.Result{RequeueAfter: SweepPoll}, r.nextLaunch(ctx, job, &rj)
 	}
 	return ctrl.Result{RequeueAfter: SweepPoll}, nil
+}
+
+// cancelAccepted is when the site last took a cancel of the current attempt's job, nil when no report says so.
+func cancelAccepted(job *hpcv1alpha1.HPCArgoWorkflowJob, now time.Time) *metav1.Time {
+	run := job.Status.Run
+	if run == nil || !current(run, job.Status.Attempt) || !validSiteTime(run.CancelAcceptedAt, now) {
+		return nil
+	}
+	return run.CancelAcceptedAt
+}
+
+// stopCancelRunner deletes the cancel-only runner Job of a sweep that ends without its report.
+func (r *HPCArgoWorkflowJobReconciler) stopCancelRunner(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) error {
+	if job.Status.Site == nil {
+		return nil
+	}
+	rj := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: job.Status.Site.Namespace,
+		Name: runnerjob.CancelName(job.UID, max(job.Status.Attempt, 1), job.Status.Sweep.Launches)}}
+	return client.IgnoreNotFound(r.Delete(ctx, rj, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
 // sweepReportOverdue is true when a finished cancel-only Job had RunnerReportGrace to show its report.

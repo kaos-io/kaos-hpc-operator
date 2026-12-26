@@ -916,12 +916,36 @@ def test_sigterm_with_a_cancel_request_stops_the_site_job_and_leaves_its_end_to_
     end the controller's check before the site gave the job's times."""
     slurm = FakeSlurm({}, live={"5001": {"job_state": [state]}})
     r = _term(rig, slurm, True)
-    known = {"attempt": 1, "siteJobID": "5001", "state": state, "startTime": "2025-11-05T00:00:00Z"}
+    known = {"attempt": 1, "siteJobID": "5001", "state": state, "startTime": "2025-11-05T00:00:00Z", "logOffset": 7,
+             "checkpoint": {"digest": "d1"}, "gpuUtilization": [{"gpu": 0, "last": 10, "max": 90}]}
     r.kube.job["status"] = {"run": dict(known)}
     with pytest.raises(SystemExit) as e:
         r.runner.on_term(15, None)
     assert e.value.code == 143 and slurm.cancelled == ["5001"]
-    assert r.kube.run == known, "no report: the start stays, and nothing says the job is over"
+    run = r.kube.run
+    assert run.pop("cancelAcceptedAt"), "the controller learns that the site took the cancel"
+    assert run == known, "all other fields stay, and nothing says the job is over"
+
+
+def test_the_accepted_cancel_of_an_attempt_that_never_reported_takes_nothing_from_the_earlier_attempt(rig):
+    r = rig.make(FakeSlurm({}, live={"5002": {"job_state": ["RUNNING"]}}), KAOS_ATTEMPT="2")
+    r.runner.jid = "5002"
+    r.kube.job["metadata"]["annotations"] = {"hpc.kaos.io/cancel-requested": "2026-11-06T10:00:00Z"}
+    r.kube.job["status"] = {"attempt": 2, "run": {"attempt": 1, "siteJobID": "5001", "state": "FAILED", "terminal": True,
+                                                  "exitCode": 1, "startTime": "2025-11-05T00:00:00Z"}}
+    with pytest.raises(SystemExit):
+        r.runner.on_term(15, None)
+    run = r.kube.run
+    assert run.pop("cancelAcceptedAt")
+    assert run == {"attempt": 2, "siteJobID": "5002"}
+
+
+def test_a_runner_pod_started_after_the_stop_submits_nothing(rig):
+    """The stopped pod cancelled the site job; a replacement of it must not start another one."""
+    r = rig.make(FakeSlurm({}))
+    r.kube.job["metadata"]["annotations"] = {"hpc.kaos.io/cancel-requested": "2026-11-06T10:00:00Z"}
+    assert r.runner.run() == 0
+    assert r.slurm.submitted == [] and r.kube.patches() == []
 
 
 def test_sigterm_without_a_cancel_request_leaves_the_site_job_for_the_next_runner(rig):

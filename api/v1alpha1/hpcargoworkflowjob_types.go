@@ -534,6 +534,11 @@ type RunStatus struct {
 	StartTime *metav1.Time `json:"startTime,omitempty"`
 	// +optional
 	EndTime *metav1.Time `json:"endTime,omitempty"`
+	// CancelAcceptedAt is when the site last took a cancel of this site job (PRD 2649 F-82). It is no proof that the
+	// job is over: the site's own end replaces it. When no one can ask the site for that end, the attempt is settled
+	// up to this time.
+	// +optional
+	CancelAcceptedAt *metav1.Time `json:"cancelAcceptedAt,omitempty"`
 	// Terminal is set by the submitter once the job will not run again (it gave up retrying).
 	// +optional
 	Terminal bool `json:"terminal,omitempty"`

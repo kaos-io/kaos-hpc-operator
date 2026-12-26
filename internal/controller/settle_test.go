@@ -242,6 +242,8 @@ func TestSetTimes(t *testing.T) {
 		booked, start, end *metav1.Time
 	}{
 		{"should_keep_the_three_times", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: start, EndTime: end}, &booking.At, start, end},
+		{"should_end_at_the_accepted_cancel_when_the_site_gave_no_end", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: start, CancelAcceptedAt: end}, &booking.At, start, end},
+		{"should_prefer_the_sites_end_to_the_accepted_cancel", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: start, EndTime: end, CancelAcceptedAt: ts("2026-12-26T18:09:01Z")}, &booking.At, start, end},
 		{"should_leave_out_a_no_val_start_and_end", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: noVal, EndTime: noVal}, &booking.At, nil, nil},
 		{"should_leave_out_an_unset_start", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: epoch, EndTime: end}, &booking.At, nil, end},
 		{"should_leave_out_an_end_before_the_start", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: end, EndTime: start}, &booking.At, end, nil},

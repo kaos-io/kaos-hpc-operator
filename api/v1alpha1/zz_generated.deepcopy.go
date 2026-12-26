@@ -1106,6 +1106,10 @@ func (in *RunStatus) DeepCopyInto(out *RunStatus) {
 		in, out := &in.EndTime, &out.EndTime
 		*out = (*in).DeepCopy()
 	}
+	if in.CancelAcceptedAt != nil {
+		in, out := &in.CancelAcceptedAt, &out.CancelAcceptedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Slot != nil {
 		in, out := &in.Slot, &out.Slot
 		*out = new(int32)

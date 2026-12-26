@@ -36,6 +36,15 @@ func validSiteTime(t *metav1.Time, now time.Time) bool {
 	return t != nil && !t.IsZero() && !t.Time.Before(earliestSiteTime) && !t.Time.After(now.Add(futureSlack))
 }
 
+// endOf is the end of a run: the site's, else when the site last took a cancel of its job (no one could ask it for the
+// end then), else nil.
+func endOf(run *hpcv1alpha1.RunStatus) *metav1.Time {
+	if run.EndTime != nil {
+		return run.EndTime
+	}
+	return run.CancelAcceptedAt
+}
+
 // settle computes the node-minutes an attempt spent. The result is never negative and never
 // absurd: an unknown start means the job never ran on its own (0); an unknown end settles up to
 // now, which is conservative and never zero for a job that ran. A guest is covered by its host (D-26): it
@@ -46,23 +55,24 @@ func settle(nodes int32, run *hpcv1alpha1.RunStatus, now time.Time) settlement {
 	if run.StartTime != nil && !startOK {
 		s.Discarded = append(s.Discarded, "startTime "+run.StartTime.UTC().Format(time.RFC3339))
 	}
-	endOK := validSiteTime(run.EndTime, now)
-	if run.EndTime != nil && !endOK {
-		s.Discarded = append(s.Discarded, "endTime "+run.EndTime.UTC().Format(time.RFC3339))
+	runEnd := endOf(run)
+	endOK := validSiteTime(runEnd, now)
+	if runEnd != nil && !endOK {
+		s.Discarded = append(s.Discarded, "endTime "+runEnd.UTC().Format(time.RFC3339))
 	}
-	if startOK && endOK && run.EndTime.Time.Before(run.StartTime.Time) {
-		s.Discarded = append(s.Discarded, "endTime "+run.EndTime.UTC().Format(time.RFC3339)+" (before startTime)")
+	if startOK && endOK && runEnd.Time.Before(run.StartTime.Time) {
+		s.Discarded = append(s.Discarded, "endTime "+runEnd.UTC().Format(time.RFC3339)+" (before startTime)")
 		endOK = false
 	}
 	if endOK {
-		s.End = *run.EndTime
+		s.End = *runEnd
 	}
 	if !startOK {
 		return s
 	}
 	end := now
 	if endOK {
-		end = run.EndTime.Time
+		end = runEnd.Time
 	}
 	ran := max(int64(math.Ceil(end.Sub(run.StartTime.Time).Minutes())), 0)
 	s.Wall = max(ran, 1)
@@ -112,7 +122,7 @@ func setTimes(rec *hpcv1alpha1.AttemptRecord, booking *hpcv1alpha1.Booking, run 
 	if validSiteTime(run.StartTime, now) {
 		rec.StartTime = run.StartTime.DeepCopy()
 	}
-	if validSiteTime(run.EndTime, now) && (rec.StartTime == nil || !run.EndTime.Time.Before(rec.StartTime.Time)) {
-		rec.StepEndTime = run.EndTime.DeepCopy()
+	if end := endOf(run); validSiteTime(end, now) && (rec.StartTime == nil || !end.Time.Before(rec.StartTime.Time)) {
+		rec.StepEndTime = end.DeepCopy()
 	}
 }
