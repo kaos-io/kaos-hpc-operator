@@ -121,7 +121,8 @@ from an older copy or from the beginning. The library decides what to save (`kao
 checkpoint, when its machine is lost or it exits with code 85 (`kaos_lib.checkpoint.exit_for_restart`). Its limit is 50
 runs (`resilience.RETRY_LIMIT`), because the workflow system has one limit for both causes; a step that is ended as idle,
 fails by itself or reaches its deadline is not run again, unless a person presses Retry. On HPC (Slurm) that Retry starts a
-new site job, which continues from the step's newest checkpoint copy of the last 7 days. The checkpoint folder `KAOS_CHECKPOINT_DIR` is set on every step.
+new site job, which continues from the step's newest checkpoint copy of the last 7 days. A step that writes its own files
+into the folder must write each one aside and rename it: one it was killed in the middle of is copied as it is. The checkpoint folder `KAOS_CHECKPOINT_DIR` is set on every step.
 
 **Classes on the run form.** A step is offered the GPU classes of the cluster only when its code declares
 `gpu=True`. A step with `gpu=True` is offered the GPU and the CPU classes (it can run CPU-only on a CPU class); a step

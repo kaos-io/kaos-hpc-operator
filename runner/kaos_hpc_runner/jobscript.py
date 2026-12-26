@@ -574,7 +574,9 @@ def batch_lines(scope, scratch):
         'while kill -0 $STEP_PID 2>/dev/null; do wait $STEP_PID; rc=$?; done',
         'kill $SAMPLER_PID 2>/dev/null',
         'rm -rf "$KAOS_IN_ROOT" "$KAOS_ENV_DIR"',     # the step is gone: the folders of its inputs and its variables go too
-        'trap - USR1',
+        # Ignored, not reset: Slurm may still send the stop signal while the folder is copied below, and its default
+        # action would end this shell and lose the step's exit code.
+        "trap '' USR1",
         '[ -n "$CKPT_PID" ] && { kill $CKPT_PID 2>/dev/null; wait $CKPT_PID 2>/dev/null; }',
         '[ -n "$WATCHDOG_PID" ] && kill $WATCHDOG_PID 2>/dev/null',
         # D-72: the watchdog ended the step. Reason Idle wins over whatever the killed step exited

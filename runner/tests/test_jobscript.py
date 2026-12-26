@@ -486,7 +486,7 @@ def _run(tmp_path, step_cmd):
         '#!/bin/bash\nsleep 60 & echo $! > fuse.pid\n'
         'while [ "$1" != "$SIF" ]; do shift; done; shift; exec "$@"\n')
     (bindir / "apptainer").chmod(0o755)
-    script = "\n".join(['fail(){ exit "$1"; }'] + _block('[ -n "$STEP_CMD" ] || STEP_CMD="nvidia-smi -L || nproc"', "trap - USR1")
+    script = "\n".join(['fail(){ exit "$1"; }'] + _block('[ -n "$STEP_CMD" ] || STEP_CMD="nvidia-smi -L || nproc"', "trap '' USR1")
                        + ['exit $rc'])
     (tmp_path / "kaos-tmp").mkdir(exist_ok=True)
     env = dict(os.environ, SIF="img.sif", STEP_CMD=step_cmd, NV="", PWD_OPT="", BIND="", SCR=str(tmp_path), KAOS_JOB_ID="1",
@@ -668,6 +668,29 @@ def test_a_last_copy_that_takes_too_long_is_stopped_before_the_time_limit(tmp_pa
     assert r.returncode == 1 and time.time() - began < 25 and "no last copy was made" in r.stdout
 
 
+@pytest.mark.parametrize("rc", [1, 236])
+def test_a_stop_signal_during_the_last_copy_does_not_lose_the_steps_exit_code(tmp_path, rc):
+    # Slurm sends USR1 once, the lead before the limit; it may arrive after the step has failed.
+    env = _ckpt_env(tmp_path)
+    Path(env["CKPTPY"]).write_text("import pathlib, time; pathlib.Path('copying').write_text('1'); time.sleep(2)")
+    lines = _job_script_lines()
+    after_the_step = next(ln for ln in lines[lines.index("trap kaos_stop USR1") + 1:] if ln.startswith("trap ") and ln.endswith(" USR1"))
+    script = "\n".join([FAIL, "rc=%d" % rc, "kaos_stop(){ :; }", "trap kaos_stop USR1", after_the_step]
+                       + _block(_LAST_COPY, "fi") + ["[ $rc -ne 0 ] && fail $rc", "exit 0"])
+    p = subprocess.Popen(["bash", "-c", script], cwd=tmp_path, env=env, start_new_session=True)
+    try:
+        for _ in range(200):
+            if (tmp_path / "copying").exists():
+                break
+            time.sleep(0.05)
+        os.kill(p.pid, signal.SIGUSR1)       # the batch shell only, as Slurm does
+        assert p.wait(timeout=30) == rc
+    finally:
+        if p.poll() is None:
+            p.kill()
+    assert "err%d:" % rc in _comments(tmp_path)[-1], "the failure text is written too"
+
+
 @pytest.mark.parametrize("rc", [0, 85])
 def test_the_last_copy_is_only_for_a_failed_step(tmp_path, rc):
     env = _ckpt_env(tmp_path)
@@ -709,7 +732,7 @@ def test_the_script_wires_the_folder_the_watcher_and_the_wall_time_copy():
     expire = next(i for i, l in enumerate(lines) if l == "[ $HAVE_CKPT = 1 ] && python3 $CKPTPY expire")
     restore = next(i for i, l in enumerate(lines) if "python3 $CKPTPY restore" in l)
     assert expire < restore < lines.index("STEP_PID=$!")
-    assert lines.index('trap - USR1') < next(i for i, l in enumerate(lines) if l.startswith('[ -n "$CKPT_PID" ] && { kill'))
+    assert lines.index("trap '' USR1") < next(i for i, l in enumerate(lines) if l.startswith('[ -n "$CKPT_PID" ] && { kill'))
     assert "CKPTOUT" not in text and "CKPTIN" not in text
 
 
