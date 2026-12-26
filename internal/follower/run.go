@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -72,7 +73,11 @@ func Run(ctx context.Context, c client.WithWatch, cfg Config, o Options) int {
 		code = f.follow(ctx)
 	}
 	if code != ExitSucceeded && f.o.TerminationPath != "" {
-		_ = os.WriteFile(f.o.TerminationPath, []byte(f.lastSaid), 0o644)
+		msg := f.lastSaid
+		if f.notRun != "" {
+			msg = strings.TrimSuffix(msg, ".") + ". " + f.notRun
+		}
+		_ = os.WriteFile(f.o.TerminationPath, []byte(msg), 0o644)
 	}
 	return code
 }
@@ -91,6 +96,8 @@ type follower struct {
 	lastSaid string
 	// reattached: an earlier pod of this step made the job. asked: the controller was asked once (see reopened).
 	reattached, asked bool
+	// notRun is why the step was not run again, when a new Retry can help.
+	notRun string
 }
 
 // view is what a change of is printed for.

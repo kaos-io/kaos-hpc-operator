@@ -243,6 +243,10 @@ const CancelRequestedAnnotation = "hpc.kaos.io/cancel-requested"
 // annotation when it stops waiting. It never decides itself, and a job that runs is never asked about.
 const RetryRequestedAnnotation = "hpc.kaos.io/retry-requested"
 
+// PressRetryAgain ends status.retry.message when the step was not run again although Retry was pressed, and a new
+// Retry can help. It is never there when only the step's pod was replaced.
+const PressRetryAgain = "Press Retry again."
+
 // RetryRequestID is the id in a value of RetryRequestedAnnotation: what status.retry.request names.
 func RetryRequestID(value string) string {
 	id, _, _ := strings.Cut(value, "/")

@@ -3,6 +3,7 @@ package follower
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -50,7 +51,7 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 			asked.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = id + "/" + strconv.Itoa(count)
 			err := f.c.Patch(ctx, asked, client.MergeFrom(job))
 			if permanent(err) || apierrors.IsNotFound(err) {
-				f.say("could not ask whether to run the step again, so the earlier end stands: %v", err)
+				f.say("this step was not run again: the platform refused the question whether this is a Retry: %v", err)
 				return false
 			}
 			if err == nil {
@@ -62,6 +63,7 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 			return true
 		}
 		if rs := job.Status.Retry; rs != nil && rs.Request == id {
+			f.sayNotRun(rs.Message, strings.HasSuffix(rs.Message, hpcv1alpha1.PressRetryAgain))
 			return false
 		}
 		if ledger.OpenHost(job) {
@@ -72,9 +74,13 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 			}
 		}
 		if time.Now().After(deadline) {
-			f.say("no answer on whether to run the step again within %s, so the earlier end stands; "+
-				"the platform's HPC controller may be older than this pipeline", limit)
-			return f.withdraw(job, id)
+			if f.withdraw(job, id) {
+				return true
+			}
+			// Without an answer this pod can not know whether a person pressed Retry or the pod was only replaced.
+			f.sayNotRun("this step was not run again: the platform did not answer in time. "+
+				"If you pressed Retry, press Retry again.", true)
+			return false
 		}
 		if wait := time.Until(next); wait > 0 {
 			f.waitAtMost(ctx, job.ResourceVersion, min(wait, time.Until(deadline)))
@@ -93,6 +99,18 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 		}
 	}
 	return f.withdraw(job, id)
+}
+
+// sayNotRun prints why the step was not run again. onStep: a new Retry can help, so the step's message names it too,
+// after the job's own end.
+func (f *follower) sayNotRun(why string, onStep bool) {
+	if why == "" {
+		return
+	}
+	f.say("%s", why)
+	if onStep {
+		f.notRun = why
+	}
 }
 
 // opened reports, and says, that the job was opened again: for this pod's request (it may have ended once more since),

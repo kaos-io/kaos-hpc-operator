@@ -197,6 +197,7 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		got := reconcileJob()
 		Expect(got.Status.Retry.Answer).To(Equal(hpcv1alpha1.RetryKept))
 		Expect(got.Status.Retry.Request).To(Equal("pod-2"))
+		Expect(got.Status.Retry.Message).To(Equal("this step was not run again: nobody pressed Retry since it ended"))
 		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseFailed))
 		Expect(got.Status.Attempt).To(Equal(int32(1)))
 		Expect(runnerJobs()).To(HaveLen(1))
@@ -363,10 +364,22 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		r.Now = func() time.Time { return time.Now().Add(askerGone + time.Second) }
 		got := reconcileJob()
 		Expect(got.Status.Retry.Answer).To(Equal(hpcv1alpha1.RetryKept))
-		Expect(got.Status.Retry.Message).To(ContainSubstring("nobody waits"))
+		Expect(got.Status.Retry.Message).To(Equal(
+			"this step was not run again: the platform lost contact with it while it asked. Press Retry again."))
 		Expect(runnerJobs()).To(HaveLen(1))
 		ask("pod-3") // the pod that replaces it
 		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)), "the Retry itself is not used up")
+	})
+
+	It("should_say_that_the_run_was_stopped_when_it_ended_before_the_answer", func() {
+		failedJob(1, "", 0)
+		pressRetry()
+		setWorkflow("Failed", started)
+		request("pod-2", 1)
+		got := reconcileJob()
+		Expect(got.Status.Retry.Answer).To(Equal(hpcv1alpha1.RetryKept))
+		Expect(got.Status.Retry.Message).To(Equal(
+			"this step was not run again: the run was stopped or had already ended. Press Retry again."))
 	})
 
 	It("should_not_take_an_old_renewal_for_a_waiting_follower_after_the_controller_was_held_up", func() {

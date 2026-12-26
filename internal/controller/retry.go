@@ -64,8 +64,12 @@ func (r *HPCArgoWorkflowJobReconciler) answerRetry(ctx context.Context, job *hpc
 	if wf.found && wf.cancelCause == "" && wf.startedAt == nil {
 		return ctrl.Result{RequeueAfter: CancelPoll}, true, nil // Argo has not written the start yet
 	}
-	if job.Status.Phase == hpcv1alpha1.PhaseSucceeded || wf.cancelCause != "" || !retriedSince(job, wf.startedAt) {
-		return ctrl.Result{}, true, r.keep(ctx, job, request, wf.startedAt, "the run was not retried since the job ended, so its end stands")
+	if job.Status.Phase == hpcv1alpha1.PhaseSucceeded || !retriedSince(job, wf.startedAt) {
+		return ctrl.Result{}, true, r.keep(ctx, job, request, wf.startedAt, notRunAgain+"nobody pressed Retry since it ended")
+	}
+	if wf.cancelCause != "" {
+		return ctrl.Result{}, true, r.keep(ctx, job, request, wf.startedAt,
+			notRunAgain+"the run was stopped or had already ended. "+hpcv1alpha1.PressRetryAgain)
 	}
 	if ledger.OpenHost(job) {
 		return ctrl.Result{}, false, nil // its site job still holds the node: that end is settled first (resettle.go)
@@ -75,7 +79,8 @@ func (r *HPCArgoWorkflowJobReconciler) answerRetry(ctx context.Context, job *hpc
 		return ctrl.Result{}, true, client.IgnoreNotFound(err)
 	case gone:
 		// No start is noted: the Retry is not used up, a pod that asks later still gets its attempt.
-		return ctrl.Result{}, true, r.keep(ctx, job, request, nil, "nobody waits for the answer any more, so the job was not opened again")
+		return ctrl.Result{}, true, r.keep(ctx, job, request, nil,
+			notRunAgain+"the platform lost contact with it while it asked. "+hpcv1alpha1.PressRetryAgain)
 	case !waits:
 		return ctrl.Result{RequeueAfter: askerGone + time.Second}, true, nil // its next renewal comes first, as a change of the job
 	}
@@ -149,6 +154,9 @@ func (r *HPCArgoWorkflowJobReconciler) see(key client.ObjectKey, value string) {
 
 // askerGone is how long the controller waits for a follower to renew its request before it takes it for gone.
 const askerGone = time.Minute
+
+// notRunAgain begins the reason of every "kept". The follower prints it, so it is written for the person.
+const notRunAgain = "this step was not run again: "
 
 // retryRequestMax is the longest request id the job's status can hold.
 const retryRequestMax = 64

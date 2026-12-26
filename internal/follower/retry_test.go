@@ -42,6 +42,9 @@ func (h *harness) answer(cfg Config, answer hpcv1alpha1.RetryAnswer, then ...fun
 	}
 	job.Status.Retry = &hpcv1alpha1.RetryStatus{Request: hpcv1alpha1.RetryRequestID(job.Annotations[hpcv1alpha1.RetryRequestedAnnotation]), Answer: answer,
 		FromAttempt: 2, Message: "attempt 1 (site job 5625849) failed; this is attempt 2, continuing from the checkpoint copy of attempt 1 (progress 40)"}
+	if answer == hpcv1alpha1.RetryKept {
+		job.Status.Retry.Message = h.kept
+	}
 	if answer == hpcv1alpha1.RetryReopened {
 		job.Status.Phase, job.Status.Reason, job.Status.Message, job.Status.Attempt = hpcv1alpha1.PhasePending, "", "", 2
 	}
@@ -109,6 +112,37 @@ func TestShouldReportTheOldFailureWhenTheRunWasNotRetried(t *testing.T) {
 	}
 }
 
+// The step's message on the run page is the follower's last line; the reason stands there too when a new Retry helps.
+func TestShouldSayWhyTheStepWasNotRunAgain(t *testing.T) {
+	for _, c := range []struct {
+		name, reason string
+		onStep       bool
+	}{
+		{"should_say_to_press_retry_again_when_that_helps", "this step was not run again: the platform lost contact with it while it asked. Press Retry again.", true},
+		{"should_only_log_it_when_the_pod_was_replaced", "this step was not run again: nobody pressed Retry since it ended", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := testConfig()
+			h := newHarness(t, interceptor.Funcs{}, failedOnce(cfg))
+			h.kept = c.reason
+			go h.answer(cfg, hpcv1alpha1.RetryKept)
+			if code := h.run(context.Background(), cfg); code != ExitFailed {
+				t.Fatalf("exit %d", code)
+			}
+			if out := h.out.String(); strings.Count(out, c.reason) != 1 {
+				t.Errorf("want one line %q:\n%s", c.reason, out)
+			}
+			got := read(t, h.opts.TerminationPath)
+			if !strings.HasPrefix(got, "the job ended Failed (SiteFAILED)") || strings.Contains(got, c.reason) != c.onStep {
+				t.Errorf("the step's message is %q", got)
+			}
+			if !c.onStep && strings.Contains(h.out.String(), "Press Retry") {
+				t.Errorf("nobody pressed Retry:\n%s", h.out)
+			}
+		})
+	}
+}
+
 func TestShouldAskOnceAndReportTheEndOfAttempt2(t *testing.T) {
 	cfg := testConfig()
 	h := newHarness(t, interceptor.Funcs{}, failedOnce(cfg))
@@ -166,8 +200,8 @@ func TestShouldEndAsBeforeWhenItMayNotAskOrNobodyAnswers(t *testing.T) {
 	}{
 		{"should_say_so_when_the_annotation_is_forbidden", interceptor.Funcs{Patch: func(context.Context, client.WithWatch, client.Object, client.Patch, ...client.PatchOption) error {
 			return forbidden
-		}}, "could not ask"},
-		{"should_say_so_when_no_answer_comes", interceptor.Funcs{}, "no answer"},
+		}}, "this step was not run again: the platform refused the question"},
+		{"should_say_so_when_no_answer_comes", interceptor.Funcs{}, "this step was not run again: the platform did not answer in time. If you pressed Retry, press Retry again."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
