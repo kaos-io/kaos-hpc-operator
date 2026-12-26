@@ -91,6 +91,20 @@ func TestAGuestOnASharedNodeHoldsNothing(t *testing.T) {
 	}
 }
 
+// PRD 2649 F-80: until the next attempt reports, status.run is the last one's, and its host does not pay for this one.
+func TestAnAttemptAfterAGuestHoldsItsOwnBooking(t *testing.T) {
+	j := &hpcv1alpha1.HPCArgoWorkflowJob{}
+	j.Status = hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseAdmitted, Attempt: 2,
+		Booking: &hpcv1alpha1.Booking{NodeMinutes: 60}, Run: &hpcv1alpha1.RunStatus{Attempt: 1, HostSiteJobID: "5425070", Terminal: true}}
+	if !Holds(j) {
+		t.Fatal("the booking of attempt 2 must count: its runner has not named a host")
+	}
+	j.Status.Run.Attempt = 2
+	if Holds(j) {
+		t.Fatal("a guest is covered by its host")
+	}
+}
+
 func TestLeftNeverBelowZero(t *testing.T) {
 	if left := (Tier{Share: 60, Used: 50, Booked: 30}).Left(); left != 0 {
 		t.Fatalf("got %d", left)
