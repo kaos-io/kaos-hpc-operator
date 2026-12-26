@@ -181,7 +181,7 @@ func (s *siteRun) workflow(phase, startedAt string) {
 func (s *siteRun) follower(ctx context.Context) func() (int, string) {
 	out, dir, code := &bytes.Buffer{}, s.t.TempDir(), make(chan int, 1)
 	go func() {
-		code <- Run(ctx, s.c, s.cfg, Options{Poll: 10 * time.Millisecond, Recheck: 50 * time.Millisecond, AnswerWait: 10 * time.Second,
+		code <- Run(ctx, s.c, s.cfg, Options{Poll: 10 * time.Millisecond, Recheck: 50 * time.Millisecond, AnswerWait: 10 * time.Second, AskEvery: 50 * time.Millisecond,
 			ResultPath: filepath.Join(dir, "o", "kaos-result.json"), SlurmIDPath: filepath.Join(dir, "id"), Out: out})
 	}()
 	return func() (int, string) {

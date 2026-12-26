@@ -31,6 +31,8 @@ const (
 	DefaultRecheck = time.Minute
 	// DefaultAnswerWait is long enough for a controller that is just being replaced.
 	DefaultAnswerWait = 5 * time.Minute
+	// DefaultAskEvery is well inside the minute after which the controller drops a request nobody renews.
+	DefaultAskEvery = 5 * time.Second
 )
 
 // Options are the follower's side effects, replaceable in tests.
@@ -42,6 +44,8 @@ type Options struct {
 	// AnswerWait is how long the follower waits for the controller to say whether an ended job is to run again
 	// (DefaultAnswerWait when zero).
 	AnswerWait time.Duration
+	// AskEvery is how often a waiting follower shows that it still waits (DefaultAskEvery when zero).
+	AskEvery time.Duration
 	// ResultPath receives the step's result when the job succeeded (the workflow reads it as the step's
 	// kaos-result output); SlurmIDPath receives the site job id.
 	ResultPath  string

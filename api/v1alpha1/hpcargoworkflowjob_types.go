@@ -237,9 +237,17 @@ const CancelFinalizer = "hpc.kaos.io/cancel"
 const CancelRequestedAnnotation = "hpc.kaos.io/cancel-requested"
 
 // RetryRequestedAnnotation is set by a follower that re-attached to a job that had already ended without success:
-// it asks the controller whether a person pressed Retry (PRD 2649 F-80). Its value is an id only that follower has;
-// the answer to it is in status.retry. The follower never decides itself, and a job that runs is never asked about.
+// it asks the controller whether a person pressed Retry (PRD 2649 F-80). Its value is "<id>/<n>": an id only that
+// follower has, and a count it raises every few seconds while it waits. The count, not a time, shows the controller that
+// somebody still waits, so no clocks are compared. The answer is in status.retry, for the id. The follower removes the
+// annotation when it stops waiting. It never decides itself, and a job that runs is never asked about.
 const RetryRequestedAnnotation = "hpc.kaos.io/retry-requested"
+
+// RetryRequestID is the id in a value of RetryRequestedAnnotation: what status.retry.request names.
+func RetryRequestID(value string) string {
+	id, _, _ := strings.Cut(value, "/")
+	return id
+}
 
 // ItemAnnotation is set by the follower on the job of one item of a matrix step: the item's index (the step
 // context's matrix.index), in decimal. The items of a matrix step share spec.stepName, so this is what tells
@@ -954,7 +962,7 @@ type RetryStatus struct {
 	// +kubebuilder:validation:Minimum=0
 	// +optional
 	FromAttempt int32 `json:"fromAttempt,omitempty"`
-	// Request is the request (RetryRequestedAnnotation) answered last, Answer the answer to it.
+	// Request is the id of the request (RetryRequestID) answered last, Answer the answer to it.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
 	Request string `json:"request,omitempty"`

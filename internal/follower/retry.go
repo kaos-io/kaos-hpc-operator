@@ -2,6 +2,7 @@ package follower
 
 import (
 	"context"
+	"strconv"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -32,30 +33,35 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 	if limit <= 0 {
 		limit = DefaultAnswerWait
 	}
+	every := f.o.AskEvery
+	if every <= 0 {
+		every = DefaultAskEvery
+	}
 	// An id of this process, not the pod's name: a Retry starts a pod of the same name.
 	id := string(uuid.NewUUID())
-	deadline, sent, holds := time.Now().Add(limit), false, false
-	for ctx.Err() == nil {
-		if !sent {
+	deadline, next, holds := time.Now().Add(limit), time.Time{}, false
+	for count := 1; ctx.Err() == nil; {
+		// The count shows the controller that this pod still waits: it opens the job for nobody else.
+		if !time.Now().Before(next) {
 			asked := job.DeepCopy()
 			if asked.Annotations == nil {
 				asked.Annotations = map[string]string{}
 			}
-			asked.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = id
+			asked.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = id + "/" + strconv.Itoa(count)
 			err := f.c.Patch(ctx, asked, client.MergeFrom(job))
 			if permanent(err) || apierrors.IsNotFound(err) {
 				f.say("could not ask whether to run the step again, so the earlier end stands: %v", err)
 				return false
 			}
-			if sent = err == nil; sent {
+			if err == nil {
 				*job = *asked
+				count, next = count+1, time.Now().Add(every)
 			}
 		}
+		if f.opened(job, id) {
+			return true
+		}
 		if rs := job.Status.Retry; rs != nil && rs.Request == id {
-			if rs.Answer == hpcv1alpha1.RetryReopened {
-				f.say("%s", rs.Message)
-				return true
-			}
 			return false
 		}
 		if ledger.OpenHost(job) {
@@ -68,12 +74,12 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 		if time.Now().After(deadline) {
 			f.say("no answer on whether to run the step again within %s, so the earlier end stands; "+
 				"the platform's HPC controller may be older than this pipeline", limit)
-			return false
+			return f.withdraw(job, id)
 		}
-		if sent {
-			f.waitAtMost(ctx, job.ResourceVersion, time.Until(deadline))
+		if wait := time.Until(next); wait > 0 {
+			f.waitAtMost(ctx, job.ResourceVersion, min(wait, time.Until(deadline)))
 		} else {
-			f.sleep(ctx, f.o.Poll)
+			f.sleep(ctx, f.o.Poll) // the request could not be written: try again
 		}
 		// Into a new object: a read into the old one keeps the fields the job no longer has (a released booking).
 		var now hpcv1alpha1.HPCArgoWorkflowJob
@@ -86,8 +92,56 @@ func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflo
 			f.sleep(ctx, f.o.Poll)
 		}
 	}
+	return f.withdraw(job, id)
+}
+
+// opened reports, and says, that the job was opened again: for this pod's request (it may have ended once more since),
+// or for the request of a pod that was lost just then, in which case it runs again and is followed all the same.
+func (f *follower) opened(job *hpcv1alpha1.HPCArgoWorkflowJob, id string) bool {
+	rs := job.Status.Retry
+	mine := rs != nil && rs.Request == id && rs.Answer == hpcv1alpha1.RetryReopened
+	if !mine && job.Status.Phase.Terminal() {
+		return false
+	}
+	if rs != nil && rs.Message != "" {
+		f.say("%s", rs.Message)
+	}
+	return true
+}
+
+// withdraw takes this pod's request back before it stops waiting, so that no job is opened that nobody follows. true:
+// the controller had already opened the job. Best effort: a request that stays is not renewed, which the controller
+// takes for the same thing (askerWaits).
+func (f *follower) withdraw(job *hpcv1alpha1.HPCArgoWorkflowJob, id string) bool {
+	ctx, stop := context.WithTimeout(context.Background(), withdrawWait) // the pod's own context may have ended
+	defer stop()
+	for ctx.Err() == nil {
+		var now hpcv1alpha1.HPCArgoWorkflowJob
+		err := f.c.Get(ctx, f.key, &now)
+		if err == nil {
+			if *job = now; f.opened(job, id) {
+				return true
+			}
+			if hpcv1alpha1.RetryRequestID(now.Annotations[hpcv1alpha1.RetryRequestedAnnotation]) != id {
+				return false
+			}
+			held := now.DeepCopy()
+			delete(now.Annotations, hpcv1alpha1.RetryRequestedAnnotation)
+			// Locked: when the controller opens the job at the same moment, one of the two writes fails.
+			err = f.c.Patch(ctx, &now, client.MergeFromWithOptions(held, client.MergeFromWithOptimisticLock{}))
+		}
+		if err == nil || permanent(err) || apierrors.IsNotFound(err) {
+			return false
+		}
+		f.sleep(ctx, withdrawRetry)
+	}
 	return false
 }
+
+const (
+	withdrawWait  = 5 * time.Second
+	withdrawRetry = 200 * time.Millisecond
+)
 
 // dropOldReport removes from this pod's copy the report of an earlier attempt's site job: until the present attempt
 // has reported, its site job, state and staging would be shown as this one's.

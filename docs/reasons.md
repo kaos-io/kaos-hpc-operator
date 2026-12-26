@@ -56,7 +56,8 @@ A person's Retry of a run opens the step's failed job again as its next attempt:
 continues from the newest checkpoint copy of the step. It starts from the beginning when no copy was saved, the copy is
 older than 7 days, it could not be restored (exit 234), or the step is an item of a sweep. `status.retry` holds the
 answer and the follower's log says it in one line. A follower pod that is replaced repeats nothing: it follows the job
-that runs, or reports the end of the job that ended (`status.retry.answer: kept`). A Retry is told from a replaced pod by
+that runs, or reports the end of the job that ended (`status.retry.answer: kept`). A follower that gave up or was killed
+while it asked starts nothing either: the job is opened only while a follower shows that it waits. A Retry is told from a replaced pod by
 the Workflow's `status.startedAt`, which only a Retry sets again.
 
 ## Interruptions, checkpoints and continuations

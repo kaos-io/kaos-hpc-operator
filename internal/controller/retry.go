@@ -48,7 +48,11 @@ func (r *HPCArgoWorkflowJobReconciler) noteWorkflowStart(ctx context.Context, jo
 // answerRetry answers a follower that found its job already ended: the job is opened again when the run was retried
 // since, and keeps its end when it was not. done is false when there is nothing to answer, or not yet.
 func (r *HPCArgoWorkflowJobReconciler) answerRetry(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (res ctrl.Result, done bool, err error) {
-	request := job.Annotations[hpcv1alpha1.RetryRequestedAnnotation]
+	key := client.ObjectKeyFromObject(job)
+	request := hpcv1alpha1.RetryRequestID(job.Annotations[hpcv1alpha1.RetryRequestedAnnotation])
+	if request == "" {
+		delete(r.asked, key) // withdrawn
+	}
 	if request == "" || len(request) > retryRequestMax || !job.DeletionTimestamp.IsZero() ||
 		(job.Status.Retry != nil && job.Status.Retry.Request == request) {
 		return ctrl.Result{}, false, nil
@@ -61,19 +65,90 @@ func (r *HPCArgoWorkflowJobReconciler) answerRetry(ctx context.Context, job *hpc
 		return ctrl.Result{RequeueAfter: CancelPoll}, true, nil // Argo has not written the start yet
 	}
 	if job.Status.Phase == hpcv1alpha1.PhaseSucceeded || wf.cancelCause != "" || !retriedSince(job, wf.startedAt) {
-		orig := job.DeepCopy()
-		if job.Status.Retry == nil {
-			job.Status.Retry = &hpcv1alpha1.RetryStatus{WorkflowStartedAt: wf.startedAt}
-		}
-		job.Status.Retry.Request, job.Status.Retry.Answer = request, hpcv1alpha1.RetryKept
-		job.Status.Retry.Message = "the run was not retried since the job ended, so its end stands"
-		return ctrl.Result{}, true, r.Status().Patch(ctx, job, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{}))
+		return ctrl.Result{}, true, r.keep(ctx, job, request, wf.startedAt, "the run was not retried since the job ended, so its end stands")
 	}
 	if ledger.OpenHost(job) {
 		return ctrl.Result{}, false, nil // its site job still holds the node: that end is settled first (resettle.go)
 	}
-	return ctrl.Result{RequeueAfter: ContinueResync}, true, r.reopen(ctx, job, request, wf.startedAt)
+	switch waits, gone, err := r.askerWaits(ctx, job); {
+	case err != nil:
+		return ctrl.Result{}, true, client.IgnoreNotFound(err)
+	case gone:
+		// No start is noted: the Retry is not used up, a pod that asks later still gets its attempt.
+		return ctrl.Result{}, true, r.keep(ctx, job, request, nil, "nobody waits for the answer any more, so the job was not opened again")
+	case !waits:
+		return ctrl.Result{RequeueAfter: askerGone + time.Second}, true, nil // its next renewal comes first, as a change of the job
+	}
+	if err := r.reopen(ctx, job, request, wf.startedAt); err != nil {
+		return ctrl.Result{}, true, err
+	}
+	delete(r.asked, key)
+	return ctrl.Result{RequeueAfter: ContinueResync}, true, nil
 }
+
+// keep answers that the job's end stands. started is noted for a job that has no noted start yet; nil notes none.
+func (r *HPCArgoWorkflowJobReconciler) keep(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob, request string,
+	started *metav1.Time, why string) error {
+	orig := job.DeepCopy()
+	if job.Status.Retry == nil {
+		job.Status.Retry = &hpcv1alpha1.RetryStatus{WorkflowStartedAt: started}
+	}
+	job.Status.Retry.Request, job.Status.Retry.Answer, job.Status.Retry.Message = request, hpcv1alpha1.RetryKept, why
+	if err := r.Status().Patch(ctx, job, client.MergeFromWithOptions(orig, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	delete(r.asked, client.ObjectKeyFromObject(job))
+	return nil
+}
+
+// seenRequest is a follower's request as this process last read it, and when.
+type seenRequest struct {
+	value string
+	at    time.Time
+}
+
+// askerWaits reports whether a follower still waits for the answer. A site job must never start for one that gave up
+// or was killed, however long the request lies there and however long this controller was away. So one look at the
+// request proves nothing: the follower waits when the request CHANGED since this process read it, less than askerGone
+// ago. gone is true when it did not change for that long. Only this process's own clock is used, and only for the time
+// between two of its own reads. Both reads go to the API server: a cache that lags could show an old change as new.
+// On success job is the version read, so a withdrawal after it makes the write that opens the job fail.
+func (r *HPCArgoWorkflowJobReconciler) askerWaits(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (waits, gone bool, err error) {
+	key := client.ObjectKeyFromObject(job)
+	var live hpcv1alpha1.HPCArgoWorkflowJob
+	if err := r.reader().Get(ctx, key, &live); err != nil {
+		return false, false, err
+	}
+	value := live.Annotations[hpcv1alpha1.RetryRequestedAnnotation]
+	if live.ResourceVersion != job.ResourceVersion || value == "" {
+		// The cache lags: its next event brings the job here again, and only then is it decided. A change is not
+		// missed, because what was seen first stays.
+		if _, ok := r.asked[key]; !ok && value != "" {
+			r.see(key, value)
+		}
+		return false, false, nil
+	}
+	seen, ok := r.asked[key]
+	age := r.now().Sub(seen.at)
+	switch {
+	case ok && value == seen.value:
+		return false, age >= askerGone, nil
+	case ok && age < askerGone:
+		return true, false, nil
+	}
+	r.see(key, value) // the first look, or the last one is too long ago to say when the request changed
+	return false, false, nil
+}
+
+func (r *HPCArgoWorkflowJobReconciler) see(key client.ObjectKey, value string) {
+	if r.asked == nil {
+		r.asked = map[client.ObjectKey]seenRequest{}
+	}
+	r.asked[key] = seenRequest{value: value, at: r.now()}
+}
+
+// askerGone is how long the controller waits for a follower to renew its request before it takes it for gone.
+const askerGone = time.Minute
 
 // retryRequestMax is the longest request id the job's status can hold.
 const retryRequestMax = 64
@@ -108,20 +183,24 @@ func (r *HPCArgoWorkflowJobReconciler) reopen(ctx context.Context, job *hpcv1alp
 		how = "continuing from the checkpoint copy of attempt " + strconv.Itoa(int(info.FromAttempt)) +
 			" (" + progressWords(info.ProgressValues, "no progress value") + ")"
 	}
+	was := strings.ToLower(string(st.Phase))
 	var msg string
-	if n := len(st.Attempts); n > 0 && st.Attempts[n-1].Attempt == max(st.Attempt, 1) {
-		rec := st.Attempts[n-1]
-		site := ""
-		if rec.SiteJobID != "" {
-			site = " (site job " + rec.SiteJobID + ")"
-		}
-		st.Attempt = rec.Attempt + 1
-		msg = fmt.Sprintf("attempt %d%s %s; this is attempt %d, %s", rec.Attempt, site, strings.ToLower(string(st.Phase)), st.Attempt, how)
+	if st.Attempt == 0 {
+		// Never booked (refused, or cancelled while it waited), so the number was never given to a runner: the job is
+		// judged like the first time.
+		msg = fmt.Sprintf("the step was %s before it started (%s); it is judged again, %s", was, orNone(st.Reason), how)
 	} else {
-		// The current attempt was never booked (refused, or cancelled while it waited): it has no runner Job and no
-		// site job, so its number is still free, and a first attempt is judged like the first time.
-		msg = fmt.Sprintf("attempt %d was %s before it started (%s); it is judged again, %s",
-			max(st.Attempt, 1), strings.ToLower(string(st.Phase)), orNone(st.Reason), how)
+		// Always a new number, also when this attempt was stopped before it was booked: a cancel-only runner may have
+		// reported under the old one, or may still run and would stop the site job of that number.
+		before := " " + was + " before it started"
+		if n := len(st.Attempts); n > 0 && st.Attempts[n-1].Attempt == st.Attempt {
+			before = " " + was
+			if id := st.Attempts[n-1].SiteJobID; id != "" {
+				before = " (site job " + id + ") " + was
+			}
+		}
+		msg = fmt.Sprintf("attempt %d%s; this is attempt %d, %s", st.Attempt, before, st.Attempt+1, how)
+		st.Attempt++
 	}
 	st.Phase, st.Reason, st.Message = hpcv1alpha1.PhasePending, "", ""
 	st.Sweep, st.SiteMissingSince, st.SettledNodeMinutes = nil, nil, nil
@@ -172,7 +251,8 @@ func retryResume(job *hpcv1alpha1.HPCArgoWorkflowJob, now time.Time) (info *hpcv
 		return nil, "no checkpoint copy was saved"
 	case run.SiteJobID != "" && run.CheckpointRef == "" &&
 		(exited(hpcv1alpha1.ExitCodeResultNotHandedBack) || exited(hpcv1alpha1.ExitCodeInvalidResult)):
-		// The step ended well, so its job deleted the copies; only then was the result turned down.
+		// The step ended well and only its result was turned down. The job of a step that ended well deletes the
+		// copies (244 always, 243 when the runner turned it down), and no copy was reported.
 		return nil, "the step had ended well, so its checkpoint copies were deleted"
 	case now.Sub(attemptEndedAt(job, info.FromAttempt)) > resume.ExpiryDays*24*time.Hour:
 		return nil, "its checkpoint copy is older than " + strconv.Itoa(resume.ExpiryDays) + " days"

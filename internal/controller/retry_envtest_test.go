@@ -78,14 +78,21 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		}
 		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) { st.Run = run })
 	}
-	ask := func(id string) {
+	// request is one write of a follower that asks; the next one with a higher count shows that it still waits.
+	request := func(id string, count int) {
 		got := get()
 		orig := got.DeepCopy()
 		if got.Annotations == nil {
 			got.Annotations = map[string]string{}
 		}
-		got.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = id
+		got.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = fmt.Sprintf("%s/%d", id, count)
 		Expect(k8sClient.Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
+	}
+	// ask is a follower that waits: it asks, the controller sees it, and it renews its request.
+	ask := func(id string) {
+		request(id, 1)
+		reconcileJob()
+		request(id, 2)
 	}
 	newJob := func(mod func(*hpcv1alpha1.HPCArgoWorkflowJob)) {
 		j = &hpcv1alpha1.HPCArgoWorkflowJob{ObjectMeta: metav1.ObjectMeta{Name: "hpc-train", Namespace: envNS},
@@ -274,6 +281,8 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		controllerutil.RemoveFinalizer(rj, metav1.FinalizerDeleteDependents)
 		Expect(k8sClient.Update(ctx, rj)).To(Succeed())
 		Expect(reconcileJob().Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled), "the cancel finishes though the run runs again")
+		reconcileJob()
+		request("pod-2", 3)
 		got = reconcileJob()
 		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhasePending))
 		Expect(got.Status.Attempt).To(Equal(int32(2)))
@@ -302,9 +311,82 @@ var _ = Describe("Retry of a failed HPC step", func() {
 			st.Run.HostJobOpen, st.Run.HostJobEndTime = false, &jobEnd
 		})
 		reconcileJob()
+		reconcileJob()
+		request("pod-2", 3)
 		got = reconcileJob()
 		Expect(got.Status.Attempt).To(Equal(int32(2)))
 		Expect(got.Status.Attempts[0].SettledNodeMinutes).To(Equal(int64(5)), "no node-minute of the first job is lost")
+	})
+
+	It("should_start_a_new_site_job_when_the_retried_step_was_stopped_while_it_waited_AC113", func() {
+		failedJob(1, "scratch://a", 40)
+		pressRetry()
+		ask("pod-2")
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)))
+		// Stopped before attempt 2 is booked. Attempt 1's runner Job is still there, so a cancel-only runner looks for a
+		// site job of attempt 2 and reports that there is none.
+		setWorkflow("Failed", started)
+		reconcileJob()
+		rj := &batchv1.Job{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.Name(j.UID, 1)}, rj)).To(Succeed())
+		controllerutil.RemoveFinalizer(rj, metav1.FinalizerDeleteDependents)
+		Expect(k8sClient.Update(ctx, rj)).To(Succeed())
+		Expect(reconcileJob().Status.Sweep).NotTo(BeNil())
+		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+			st.Run = &hpcv1alpha1.RunStatus{Attempt: 2, State: "NOT_SUBMITTED", Terminal: true}
+		})
+		Expect(reconcileJob().Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+
+		pressRetry()
+		ask("pod-3")
+		admitted()
+		got := reconcileJob()
+		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted), "the report of the stopped attempt is not this one's: "+got.Status.Message)
+		Expect(got.Status.Attempt).To(Equal(int32(3)))
+		Expect(runnerJobs()).To(ContainElement(runnerjob.Name(j.UID, 3)))
+		Expect(got.Status.Resume).To(HaveField("CheckpointRef", "scratch://a"))
+		end(3, 9, "COMPLETED", 0, "", 0)
+		got = reconcileJob()
+		Expect(got.Status.Attempts).To(HaveLen(2), "an attempt that never ran leaves no record")
+		Expect(*got.Status.SettledNodeMinutes).To(Equal(int64(16)))
+	})
+
+	It("should_not_start_a_job_for_a_follower_that_is_gone", func() {
+		failedJob(1, "", 0)
+		pressRetry()
+		request("pod-2", 7) // written while the controller was away; its follower was killed and renews nothing
+		for range 3 {
+			got := reconcileJob()
+			Expect(got.Status.Attempt).To(Equal(int32(1)))
+			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseFailed))
+		}
+		r.Now = func() time.Time { return time.Now().Add(askerGone + time.Second) }
+		got := reconcileJob()
+		Expect(got.Status.Retry.Answer).To(Equal(hpcv1alpha1.RetryKept))
+		Expect(got.Status.Retry.Message).To(ContainSubstring("nobody waits"))
+		Expect(runnerJobs()).To(HaveLen(1))
+		ask("pod-3") // the pod that replaces it
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)), "the Retry itself is not used up")
+	})
+
+	It("should_not_take_an_old_renewal_for_a_waiting_follower_after_the_controller_was_held_up", func() {
+		failedJob(1, "", 0)
+		pressRetry()
+		request("pod-2", 1)
+		reconcileJob()
+		request("pod-2", 2)
+		r.Now = func() time.Time { return time.Now().Add(10 * time.Minute) }
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(1)))
+		request("pod-2", 3)
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)), "it still waits")
+	})
+
+	It("should_open_the_job_when_the_controllers_clock_is_wrong", func() {
+		failedJob(1, "", 0)
+		pressRetry()
+		r.Now = func() time.Time { return time.Now().Add(-time.Hour) }
+		ask("pod-2")
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)))
 	})
 
 	It("should_judge_a_refused_job_again", func() {

@@ -40,7 +40,7 @@ func (h *harness) answer(cfg Config, answer hpcv1alpha1.RetryAnswer, then ...fun
 		}
 		_ = h.c.Get(context.Background(), key, &job)
 	}
-	job.Status.Retry = &hpcv1alpha1.RetryStatus{Request: job.Annotations[hpcv1alpha1.RetryRequestedAnnotation], Answer: answer,
+	job.Status.Retry = &hpcv1alpha1.RetryStatus{Request: hpcv1alpha1.RetryRequestID(job.Annotations[hpcv1alpha1.RetryRequestedAnnotation]), Answer: answer,
 		FromAttempt: 2, Message: "attempt 1 (site job 5625849) failed; this is attempt 2, continuing from the checkpoint copy of attempt 1 (progress 40)"}
 	if answer == hpcv1alpha1.RetryReopened {
 		job.Status.Phase, job.Status.Reason, job.Status.Message, job.Status.Attempt = hpcv1alpha1.PhasePending, "", "", 2
@@ -183,6 +183,9 @@ func TestShouldEndAsBeforeWhenItMayNotAskOrNobodyAnswers(t *testing.T) {
 			if got := read(t, h.opts.TerminationPath); !strings.Contains(got, "the job ended Failed (SiteFAILED)") {
 				t.Errorf("termination message %q", got)
 			}
+			if v := h.request(cfg); v != "" {
+				t.Errorf("the request %q is left behind: it would start a job nobody follows", v)
+			}
 		})
 	}
 }
@@ -215,6 +218,81 @@ func TestShouldWaitLongerWhileTheFirstSiteJobStillHoldsItsNode(t *testing.T) {
 		h.answer(cfg, hpcv1alpha1.RetryReopened, func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
 			st.Phase, st.Result = hpcv1alpha1.PhaseSucceeded, testResult
 		})
+	}()
+	if code := h.run(context.Background(), cfg); code != ExitSucceeded {
+		t.Fatalf("exit %d:\n%s", code, h.out)
+	}
+}
+
+// request is the request the job carries now.
+func (h *harness) request(cfg Config) string {
+	var job hpcv1alpha1.HPCArgoWorkflowJob
+	if err := h.c.Get(context.Background(), client.ObjectKey{Namespace: cfg.Namespace, Name: JobName(cfg.WorkflowUID, cfg.NodeKey)}, &job); err != nil {
+		h.t.Error(err)
+	}
+	return job.Annotations[hpcv1alpha1.RetryRequestedAnnotation]
+}
+
+func TestShouldRenewItsRequestWhileItWaitsAndWithdrawItWhenStopped(t *testing.T) {
+	cfg := testConfig()
+	h := newHarness(t, interceptor.Funcs{}, failedOnce(cfg))
+	h.opts.AskEvery = 5 * time.Millisecond
+	ctx, stop := context.WithCancel(context.Background())
+	seen := map[string]bool{}
+	go func() {
+		for deadline := time.Now().Add(5 * time.Second); len(seen) < 3 && time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+			if v := h.request(cfg); v != "" {
+				seen[v] = true
+			}
+		}
+		stop()
+	}()
+	if code := h.run(ctx, cfg); code != ExitFailed {
+		t.Fatalf("exit %d", code)
+	}
+	ids := map[string]bool{}
+	for v := range seen {
+		ids[hpcv1alpha1.RetryRequestID(v)] = true
+	}
+	if len(seen) < 3 || len(ids) != 1 {
+		t.Errorf("want one id with a rising count, got %v", seen)
+	}
+	if v := h.request(cfg); v != "" {
+		t.Errorf("a stopped follower left its request %q", v)
+	}
+}
+
+// The controller opens the job in the moment the follower gives up: the follower stays with it.
+func TestShouldFollowAJobThatWasOpenedWhileItGaveUp(t *testing.T) {
+	cfg := testConfig()
+	var h *harness
+	h = newHarness(t, interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, o client.Object, p client.Patch, opts ...client.PatchOption) error {
+		if o.GetAnnotations()[hpcv1alpha1.RetryRequestedAnnotation] == "" { // the withdrawal
+			h.answer(cfg, hpcv1alpha1.RetryReopened, func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+				st.Phase, st.Result = hpcv1alpha1.PhaseSucceeded, testResult
+			})
+		}
+		return c.Patch(ctx, o, p, opts...)
+	}}, failedOnce(cfg))
+	h.opts.AnswerWait = 20 * time.Millisecond
+	if code := h.run(context.Background(), cfg); code != ExitSucceeded {
+		t.Fatalf("exit %d:\n%s", code, h.out)
+	}
+}
+
+// The pod that asked first was lost just after the controller opened the job for it.
+func TestShouldFollowAJobThatWasOpenedForAnotherPod(t *testing.T) {
+	cfg := testConfig()
+	h := newHarness(t, interceptor.Funcs{}, failedOnce(cfg))
+	h.opts.AnswerWait = 300 * time.Millisecond
+	go func() {
+		for h.request(cfg) == "" {
+			time.Sleep(time.Millisecond)
+		}
+		h.setStatus(cfg, hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseRunning, Attempt: 2,
+			Retry: &hpcv1alpha1.RetryStatus{Request: "the-lost-pod", Answer: hpcv1alpha1.RetryReopened, FromAttempt: 2}})
+		time.Sleep(500 * time.Millisecond)
+		h.setStatus(cfg, hpcv1alpha1.HPCArgoWorkflowJobStatus{Phase: hpcv1alpha1.PhaseSucceeded, Attempt: 2, Result: testResult})
 	}()
 	if code := h.run(context.Background(), cfg); code != ExitSucceeded {
 		t.Fatalf("exit %d:\n%s", code, h.out)

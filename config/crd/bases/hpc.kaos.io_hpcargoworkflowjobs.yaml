@@ -716,7 +716,7 @@ spec:
                       ended how, and what the next one starts from.'
                     type: string
                   request:
-                    description: Request is the request (RetryRequestedAnnotation)
+                    description: Request is the id of the request (RetryRequestID)
                       answered last, Answer the answer to it.
                     maxLength: 64
                     type: string

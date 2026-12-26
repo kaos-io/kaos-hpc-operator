@@ -93,6 +93,9 @@ type HPCArgoWorkflowJobReconciler struct {
 	// manager, --job-retention). Zero keeps them (tests).
 	JobRetention time.Duration
 
+	// asked are the follower requests seen and not answered yet (retry.go). One worker reads and writes it.
+	asked map[client.ObjectKey]seenRequest
+
 	mu           sync.Mutex
 	pending      map[string]hpcv1alpha1.Booking             // by job UID
 	pendingShare map[string]*hpcv1alpha1.HPCArgoWorkflowJob // jobs this process placed in a shared node that the cache may not show yet, by job UID
@@ -126,6 +129,7 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if err := r.Get(ctx, req.NamespacedName, &job); err != nil {
 		if apierrors.IsNotFound(err) {
 			metrics.ForgetJob(req.Namespace, req.Name)
+			delete(r.asked, req.NamespacedName)
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
