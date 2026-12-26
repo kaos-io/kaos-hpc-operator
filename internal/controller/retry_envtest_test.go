@@ -268,6 +268,7 @@ var _ = Describe("Retry of a failed HPC step", func() {
 	It("should_finish_a_cancel_that_had_begun_and_then_open_the_job_again", func() {
 		newJob(nil)
 		got := admitted()
+		Expect(got.Annotations).NotTo(HaveKey(hpcv1alpha1.CancelRequestedAnnotation))
 		rj := &batchv1.Job{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.Name(j.UID, 1)}, rj)).To(Succeed())
 		setWorkflow("Failed", started) // stopped, or another step failed: the controller cancels this one

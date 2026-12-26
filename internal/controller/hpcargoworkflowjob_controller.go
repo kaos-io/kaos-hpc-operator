@@ -149,14 +149,7 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 		}
 	}
 	if job.Status.Phase.Terminal() {
-		r.forget(string(job.UID))
-		r.publishAfterEnd(ctx, &job)
-		if serve {
-			if res, done, err := r.answerRetry(ctx, &job); done || err != nil {
-				return res, err
-			}
-		}
-		return r.finishedPass(ctx, &job)
+		return r.endedPass(ctx, &job, serve)
 	}
 
 	if serve && job.Status.Sweep != nil && job.Status.Booking != nil {
@@ -219,6 +212,19 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 		return ctrl.Result{RequeueAfter: ServeResync}, nil
 	}
 	return ctrl.Result{}, nil
+}
+
+// endedPass is the pass over a job in a terminal phase: its booking is forgotten, the ledger is published, and in serve
+// mode a Retry that asks for the job is answered before the clean-up of finished jobs.
+func (r *HPCArgoWorkflowJobReconciler) endedPass(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob, serve bool) (ctrl.Result, error) {
+	r.forget(string(job.UID))
+	r.publishAfterEnd(ctx, job)
+	if serve {
+		if res, done, err := r.answerRetry(ctx, job); done || err != nil {
+			return res, err
+		}
+	}
+	return r.finishedPass(ctx, job)
 }
 
 // judgeAndPublish judges a new or waiting job. A job that is not admitted yet (or failed) ends this
