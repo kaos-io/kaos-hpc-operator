@@ -1,0 +1,98 @@
+package follower
+
+import (
+	"context"
+	"time"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/uuid"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	hpcv1alpha1 "github.com/kaos-io/kaos-hpc-operator/api/v1alpha1"
+	"github.com/kaos-io/kaos-hpc-operator/internal/ledger"
+)
+
+// A person's Retry of the run keeps the Workflow, so this pod finds the job of the earlier attempt, already ended
+// (PRD 2649 F-80). A pod Argo replaced finds the same. The follower cannot tell the two apart; the controller can, from
+// the Workflow. So it asks, and only about a job that had ended: a job that runs is followed, never repeated.
+
+// mayAsk reports whether the end of the job may be older than this run of the step: it had ended when this pod
+// re-attached, or it ended through a cancel that had begun for the earlier run.
+func (f *follower) mayAsk(job *hpcv1alpha1.HPCArgoWorkflowJob, endedAtAttach bool) bool {
+	return f.reattached && !f.asked && job.Status.Phase != hpcv1alpha1.PhaseSucceeded &&
+		(endedAtAttach || job.Annotations[hpcv1alpha1.CancelRequestedAnnotation] != "")
+}
+
+// reopened asks the controller whether the step is to run again and waits for the answer. false: the job's end stands,
+// also when the question could not be asked or nobody answered, which is then said in one line.
+func (f *follower) reopened(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
+	f.asked = true
+	f.say("the job had already ended %s (%s); asking whether this is a Retry", job.Status.Phase, orDash(job.Status.Reason))
+	limit := f.o.AnswerWait
+	if limit <= 0 {
+		limit = DefaultAnswerWait
+	}
+	// An id of this process, not the pod's name: a Retry starts a pod of the same name.
+	id := string(uuid.NewUUID())
+	deadline, sent, holds := time.Now().Add(limit), false, false
+	for ctx.Err() == nil {
+		if !sent {
+			asked := job.DeepCopy()
+			if asked.Annotations == nil {
+				asked.Annotations = map[string]string{}
+			}
+			asked.Annotations[hpcv1alpha1.RetryRequestedAnnotation] = id
+			err := f.c.Patch(ctx, asked, client.MergeFrom(job))
+			if permanent(err) || apierrors.IsNotFound(err) {
+				f.say("could not ask whether to run the step again, so the earlier end stands: %v", err)
+				return false
+			}
+			if sent = err == nil; sent {
+				*job = *asked
+			}
+		}
+		if rs := job.Status.Retry; rs != nil && rs.Request == id {
+			if rs.Answer == hpcv1alpha1.RetryReopened {
+				f.say("%s", rs.Message)
+				return true
+			}
+			return false
+		}
+		if ledger.OpenHost(job) {
+			// The site still charges the first site job's node; its end is settled before the job is opened again.
+			if deadline = time.Now().Add(limit); !holds {
+				holds = true
+				f.say("the earlier site job still holds its node; waiting for its end")
+			}
+		}
+		if time.Now().After(deadline) {
+			f.say("no answer on whether to run the step again within %s, so the earlier end stands; "+
+				"the platform's HPC controller may be older than this pipeline", limit)
+			return false
+		}
+		if sent {
+			f.waitAtMost(ctx, job.ResourceVersion, time.Until(deadline))
+		} else {
+			f.sleep(ctx, f.o.Poll)
+		}
+		// Into a new object: a read into the old one keeps the fields the job no longer has (a released booking).
+		var now hpcv1alpha1.HPCArgoWorkflowJob
+		switch err := f.c.Get(ctx, f.key, &now); {
+		case err == nil:
+			*job = now
+		case apierrors.IsNotFound(err):
+			return false
+		default:
+			f.sleep(ctx, f.o.Poll)
+		}
+	}
+	return false
+}
+
+// dropOldReport removes from this pod's copy the report of an earlier attempt's site job: until the present attempt
+// has reported, its site job, state and staging would be shown as this one's.
+func dropOldReport(job *hpcv1alpha1.HPCArgoWorkflowJob) {
+	if run := job.Status.Run; run != nil && max(run.Attempt, 1) < job.Status.Attempt {
+		job.Status.Run = nil
+	}
+}
