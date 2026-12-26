@@ -1109,6 +1109,22 @@ spec:
                 - jobID
                 - observedAt
                 type: object
+              submit:
+                description: |-
+                  Submit says whether a submit was ever sent to the site for an attempt (written by the runner). Only sent=false
+                  for the current attempt proves that no site job can exist; absent proves nothing.
+                properties:
+                  attempt:
+                    description: Attempt this is about.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  sent:
+                    type: boolean
+                required:
+                - attempt
+                - sent
+                type: object
               sweep:
                 description: |-
                   Sweep is set while the attempt is ending but the site has not yet confirmed that its job is over

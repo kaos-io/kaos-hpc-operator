@@ -626,7 +626,7 @@ def test_a_skipped_periodic_copy_is_reported_while_the_job_runs(rig):
     slurm = FakeSlurm({"5001": [acc("RUNNING", comment=_ckpt_comment(info=info)), acc("COMPLETED")]})
     rig.make(slurm)
     rig.runner.run()
-    running = [c[2]["status"]["run"] for c in rig.kube.patches() if c[2]["status"]["run"].get("state") == "RUNNING"]
+    running = [c[2]["status"]["run"] for c in rig.kube.patches() if c[2]["status"].get("run", {}).get("state") == "RUNNING"]
     assert running and running[0]["checkpoint"]["skippedReason"].startswith("skipped the periodic copy")
 
 
@@ -638,7 +638,7 @@ def test_a_pull_failure_resubmits_with_fresh_credentials_within_the_same_attempt
     rig.runner.run()
     assert len(slurm.submitted) == 2 and rig.kube.run["siteJobID"] == "5002" and rig.kube.run["attempt"] == 1
     assert "pull failed - resubmitting" in capsys.readouterr().out
-    first = next(c for c in rig.kube.patches() if c[2]["status"]["run"]["siteJobID"] == "5001")
+    first = next(c for c in rig.kube.patches() if c[2]["status"].get("run", {}).get("siteJobID") == "5001")
     assert first[2]["status"]["run"]["terminal"] is None, "a resubmit does not end the attempt"
     assert rig.kube.run["terminal"] is True and rig.kube.run["state"] == "COMPLETED"
 

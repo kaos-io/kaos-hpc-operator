@@ -615,11 +615,37 @@ var _ = Describe("HPCArgoWorkflowJob extreme cases", func() {
 			rj := runnerJob(got)
 			orig := got.DeepCopy()
 			got.Status.PendingReason = hpcv1alpha1.ReasonSiteUnavailable
+			got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: false}
 			Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
 			failRunner(rj, "BackoffLimitExceeded")
 			_, got = reconcileOnce(j)
 			Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseFailed))
 			Expect(got.Status.Sweep).To(BeNil())
+		})
+
+		It("should_sweep_a_runner_that_gave_up_on_the_site_after_a_submit_whose_answer_was_lost_D04", func() {
+			newSite(100)
+			clock = time.Now()
+			j := newJob(true, 60)
+			_, got := reconcileOnce(j)
+			rj := runnerJob(got)
+			orig := got.DeepCopy()
+			got.Status.PendingReason = hpcv1alpha1.ReasonSiteUnavailable
+			got.Status.Submit = &hpcv1alpha1.SubmitStatus{Attempt: 1, Sent: true}
+			Expect(k8sClient.Status().Patch(ctx, got, client.MergeFrom(orig))).To(Succeed())
+			// What the runner said last names the site, which the controller reads as the reason of the failure.
+			Expect(k8sClient.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: rj.Name + "-p", Namespace: hpcNS,
+				Labels: map[string]string{runnerjob.LabelRunnerJob: rj.Name}}, Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "runner", Image: "x"}}}})).To(Succeed())
+			pod := &corev1.Pod{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: rj.Name + "-p"}, pod)).To(Succeed())
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "runner", Image: "x", ImageID: "x", State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: "SiteUnavailable: the site did not answer for 30 min"}}}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+			failRunner(rj, "BackoffLimitExceeded")
+			_, got = reconcileOnce(j)
+			Expect(got.Status.Sweep).NotTo(BeNil())
+			Expect(got.Status.Sweep.Reason).To(Equal(hpcv1alpha1.ReasonSiteUnavailable))
+			Expect(got.Status.Booking).NotTo(BeNil())
 		})
 	})
 

@@ -66,10 +66,27 @@ func (r *HPCArgoWorkflowJobReconciler) siteMissingGrace() time.Duration {
 	return DefaultSiteMissingGrace
 }
 
-// siteJobMayLive reports whether the current attempt has a site job that no report has shown over.
+// siteJobMayLive reports whether the current attempt has a site job that no report has shown over, or sent a submit
+// that no report followed: its answer may be lost and the job may run (D-04).
 func siteJobMayLive(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
 	run := job.Status.Run
-	return run != nil && current(run, job.Status.Attempt) && run.SiteJobID != "" && !run.Terminal
+	if run == nil || !current(run, job.Status.Attempt) || (run.SiteJobID == "" && !run.Terminal) {
+		s := job.Status.Submit
+		return s != nil && s.Attempt == max(job.Status.Attempt, 1) && s.Sent
+	}
+	return !run.Terminal
+}
+
+// hadRunner reports whether a runner Job was made for the current attempt.
+func hadRunner(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
+	return job.Status.Runner != nil && job.Status.Runner.Attempt == max(job.Status.Attempt, 1)
+}
+
+// nothingSubmitted reports whether the runner said that it sent no submit for the current attempt. A runner that says
+// nothing proves nothing, and a pending reason SiteUnavailable is no proof either: a submit can time out as well.
+func nothingSubmitted(job *hpcv1alpha1.HPCArgoWorkflowJob) bool {
+	s := job.Status.Submit
+	return s != nil && s.Attempt == max(job.Status.Attempt, 1) && !s.Sent
 }
 
 // siteJobIDOf is the site job id the current attempt reported, or "" when none was reported yet.
@@ -82,8 +99,8 @@ func siteJobIDOf(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
 
 // runnerMayHaveSubmitted reports whether a runner Job exists for the attempt whose site job no report shows
 // over: the runner may have submitted it without reporting its id (a SIGTERM in that window leaves it
-// running). It is false for a job that ended, that already sweeps, that never got a runner Job, or that
-// still waits for an unreachable site (the runner submits only after it has reached the site).
+// running). It is false for a job that ended, that already sweeps, that never got a runner Job, or whose runner
+// said that it has sent no submit.
 func (r *HPCArgoWorkflowJobReconciler) runnerMayHaveSubmitted(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (bool, error) {
 	if job.Status.Phase.Terminal() || job.Status.Sweep != nil || job.Status.Site == nil {
 		return false, nil
@@ -91,8 +108,15 @@ func (r *HPCArgoWorkflowJobReconciler) runnerMayHaveSubmitted(ctx context.Contex
 	if run := job.Status.Run; run != nil && current(run, job.Status.Attempt) && run.Terminal {
 		return false, nil
 	}
-	if siteJobIDOf(job) == "" && job.Status.PendingReason == hpcv1alpha1.ReasonSiteUnavailable {
-		return false, nil
+	if siteJobIDOf(job) == "" && nothingSubmitted(job) {
+		// Asked again without the cache: a submit may have left since.
+		var live hpcv1alpha1.HPCArgoWorkflowJob
+		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(job), &live); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if nothingSubmitted(&live) {
+			return false, nil
+		}
 	}
 	var jobs batchv1.JobList
 	if err := r.reader().List(ctx, &jobs, client.InNamespace(job.Status.Site.Namespace),

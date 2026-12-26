@@ -679,6 +679,15 @@ type SiteObservation struct {
 	IntervalSeconds int32 `json:"intervalSeconds,omitempty"`
 }
 
+// SubmitStatus is the runner's word about the submits of one attempt. Sent is written before the request leaves: a site
+// can take a submit whose answer is lost, and the job then runs with no id reported (PRD-HPC-1461 D-04).
+type SubmitStatus struct {
+	// Attempt this is about.
+	// +kubebuilder:validation:Minimum=1
+	Attempt int32 `json:"attempt"`
+	Sent    bool  `json:"sent"`
+}
+
 // RunnerRef names the runner Job of the current attempt (written by the controller).
 type RunnerRef struct {
 	// JobName of the Kubernetes Job, in the HPCSite's namespace.
@@ -936,6 +945,10 @@ type HPCArgoWorkflowJobStatus struct {
 	// PendingReason is the scheduler's pending reason while the site job is queued (runner's poll).
 	// +optional
 	PendingReason string `json:"pendingReason,omitempty"`
+	// Submit says whether a submit was ever sent to the site for an attempt (written by the runner). Only sent=false
+	// for the current attempt proves that no site job can exist; absent proves nothing.
+	// +optional
+	Submit *SubmitStatus `json:"submit,omitempty"`
 	// SiteObservation is the controller's batched reading of the site job's state (D-36). Optional:
 	// absent when the poller is off or has not read the job yet.
 	// +optional

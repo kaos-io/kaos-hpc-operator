@@ -273,8 +273,8 @@ func (r *HPCArgoWorkflowJobReconciler) cancel(ctx context.Context, job *hpcv1alp
 	if !gone {
 		return ctrl.Result{RequeueAfter: CancelPoll}, nil
 	}
-	// The runner may have reported while it shut down: work on the latest copy.
-	if err := r.Get(ctx, client.ObjectKeyFromObject(job), job); err != nil {
+	// The runner may have reported, or sent a submit, while it shut down: work on the latest copy, not the cache's.
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(job), job); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	site, _, _, _ := r.siteOf(ctx, job)
@@ -498,13 +498,10 @@ func (r *HPCArgoWorkflowJobReconciler) runnerFailed(ctx context.Context, job *hp
 	}
 	// A runner that crashed after the site accepted its sbatch but before it reported the id left a job no
 	// one knows: the cancel-only runner finds it by name (NOT_SUBMITTED when there is none). A runner that
-	// gave up waiting for the site never submitted.
-	unreported := false
-	if reason == hpcv1alpha1.ReasonRunnerFailed {
-		var err error
-		if unreported, err = r.runnerMayHaveSubmitted(ctx, job); err != nil {
-			return err
-		}
+	// gave up waiting for the site is no exception, unless it said that no submit ever left.
+	unreported, err := r.runnerMayHaveSubmitted(ctx, job)
+	if err != nil {
+		return err
 	}
 	if siteJobMayLive(job) || unreported {
 		// The runner is over but its site job may not be: stop it before the booking is released (AC-08).

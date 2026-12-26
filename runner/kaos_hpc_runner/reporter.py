@@ -50,6 +50,7 @@ class Reporter:
         # e.g. it adopted a job; the report then leaves the earlier values alone).
         self.qos = None
         self.reservation = None
+        self.submit_sent = None     # status.submit of this attempt as last written: None (nothing written), False, True
         self.last_run = None        # the status.run of the last report that landed (a later end-time report resends it)
 
     def path(self, sub=''):
@@ -195,6 +196,32 @@ class Reporter:
                                     'newSiteJobID': new, 'queuedSeconds': queued, 'reason': reason})
         del self.queue_replaced[:-QUEUE_REPLACED_KEPT]
         self.queue_replaced_count += 1
+
+    def note_submit(self, sent):
+        """status.submit: was a submit ever sent for this attempt? True is written before the request leaves and must
+        land first (else the pod ends, nothing sent): its answer can be lost, and the job then runs with no id
+        reported. False, while the site is waited for, is the only proof the controller takes that no site job
+        exists; best effort, as without it the controller asks the site."""
+        if self.submit_sent is sent or (self.submit_sent and not sent):
+            return
+        for n in range(60 if sent else 1):
+            try:
+                self.patch({'submit': {'attempt': self.attempt, 'sent': sent}})
+                self.submit_sent = sent
+                return
+            except Exception as e:
+                print('HPC job: the submit was not noted (%s)%s' % (e, ', retrying' if sent else ''), flush=True)
+                if sent:
+                    self.sleep(10)
+        if sent:
+            print('HPC job: the submit could not be noted, so none was sent', flush=True)
+            sys.exit(1)
+
+    def restore_submit(self, status):
+        """What an earlier runner pod of this attempt said about its submits stays true."""
+        s = status.get('submit') or {}
+        if int(s.get('attempt') or 0) == self.attempt:
+            self.submit_sent = bool(s.get('sent'))
 
     def pending_reason(self, reason):
         """Slurm's reason while the job queues; None clears it."""

@@ -53,6 +53,7 @@ KEY_TRY_WAIT_S = 5
 CANCEL_ONLY_BUDGET_S = 30 * 60
 CANCEL_ONLY_POLL_S = 10
 CANCEL_NOTE_S = 60         # how often it notes that the site took a cancel of a job that is still live
+LOST_SUBMIT_S = 60         # how long it looks for the job of a submit that was sent and never answered
 SITE_UNKNOWN_S = 10 * 60
 # A host's runner follows the host job past its step until the job itself is over; this is the margin
 # added to the job's time limit before it gives up waiting for that end.
@@ -363,6 +364,7 @@ class Runner:
         cfg = self.cfg
         lane = bool(cfg.reservation or (cfg.qos and cfg.qos != class_qos))
         why, resp = None, {}
+        self.reporter.note_submit(True)
         try:
             resp = self.slurm.submit(body)
             if not resp.get('job_id') and lane and lane_refusal(resp.get('errors')):
@@ -778,6 +780,7 @@ class Runner:
                                 SITE_ACCESS_REFUSED, waited // 60, str(e)[:300]), 1)
                     settings.fail_start('%s: the site did not answer for %d min (last error: %s)' % (
                         SITE_UNAVAILABLE, waited // 60, str(e)[:300]), 1)
+                self.reporter.note_submit(False)     # a no-op once a submit was sent
                 word = SITE_ACCESS_REFUSED if refused else SITE_UNAVAILABLE
                 if word != shown:
                     self.reporter.pending_reason(word)
@@ -799,6 +802,7 @@ class Runner:
             print('the HPCArgoWorkflowJob %s/%s is gone: nothing to run' % (cfg.namespace, cfg.job_name),
                   flush=True)
             return 0
+        self.reporter.restore_submit(job.get('status') or {})
         run = (job.get('status') or {}).get('run') or {}
         if int(run.get('attempt') or 0) == cfg.attempt:
             self.reporter.restore_replacements(run)
@@ -915,6 +919,8 @@ class Runner:
         self.reporter.restore_staging(run)
         self.reporter.gpu_util = run.get('gpuUtilization')
         prev = str(run['siteJobID']) if run.get('siteJobID') else None
+        self.reporter.restore_submit(job.get('status') or {})
+        look_until = self.clock() + (LOST_SUBMIT_S if self.reporter.submit_sent else 0)
         deadline = self.clock() + CANCEL_ONLY_BUDGET_S
         unknown_since, note_next = None, 0
         while True:
@@ -923,9 +929,13 @@ class Runner:
                 jid = str(active) if active is not None else prev
                 if jid is None:
                     # A submit whose answer was lost may have run and ended unreported: settle it from accounting.
-                    fin = self.slurm.find_finished()
+                    fin = self.slurm.find_finished(cancelled=True)
                     jid = str(fin['job_id']) if fin is not None else None
+                prev = jid                            # once found it stays the job to follow, also when it is over
                 if jid is None:
+                    if self.clock() < look_until:     # the site may still be taking the submit in
+                        self.sleep(CANCEL_ONLY_POLL_S)
+                        continue
                     return self.report_swept('-', 'NOT_SUBMITTED', None, None)
                 if active is not None and self.slurm.cancel(jid) and self.clock() >= note_next:
                     # Again while the site shows the job live: the controller must not take it for over.
