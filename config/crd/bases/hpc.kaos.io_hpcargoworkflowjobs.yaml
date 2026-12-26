@@ -287,6 +287,13 @@ spec:
                     attempt:
                       format: int32
                       type: integer
+                    bookedAt:
+                      description: |-
+                        BookedAt, StartTime and StepEndTime say how long the attempt waited and ran (PRD 2649 AC-120): from its booking
+                        to its start, and from its start to its step's end, as the site reported them. An implausible or unknown time is
+                        absent. StepEndTime does not move when a host's Slurm job outlives its step; EndTime does.
+                      format: date-time
+                      type: string
                     endTime:
                       description: EndTime decides the budget period the spend counts
                         in.
@@ -365,6 +372,12 @@ spec:
                       format: int64
                       type: integer
                     siteJobID:
+                      type: string
+                    startTime:
+                      format: date-time
+                      type: string
+                    stepEndTime:
+                      format: date-time
                       type: string
                     tier:
                       description: 'Tier and SettledNodeMinutes: what the attempt

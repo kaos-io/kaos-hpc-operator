@@ -229,3 +229,33 @@ func TestSettleAttempt(t *testing.T) {
 		})
 	}
 }
+
+// PRD 2649 AC-120: an attempt's record keeps only times the site can have meant.
+func TestSetTimes(t *testing.T) {
+	now := ts("2026-12-26T18:30:00Z").Time
+	booking := &hpcv1alpha1.Booking{At: *ts("2026-12-26T18:03:06Z")}
+	start, end, noVal, epoch := ts("2026-12-26T18:05:10Z"), ts("2026-12-26T18:09:21Z"), ts("2106-02-07T06:28:14Z"), ts("1970-01-01T00:00:00Z")
+	cases := []struct {
+		name               string
+		booking            *hpcv1alpha1.Booking
+		run                *hpcv1alpha1.RunStatus
+		booked, start, end *metav1.Time
+	}{
+		{"should_keep_the_three_times", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: start, EndTime: end}, &booking.At, start, end},
+		{"should_leave_out_a_no_val_start_and_end", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: noVal, EndTime: noVal}, &booking.At, nil, nil},
+		{"should_leave_out_an_unset_start", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: epoch, EndTime: end}, &booking.At, nil, end},
+		{"should_leave_out_an_end_before_the_start", booking, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: end, EndTime: start}, &booking.At, end, nil},
+		{"should_leave_out_the_times_of_an_earlier_attempts_run", booking, &hpcv1alpha1.RunStatus{Attempt: 1, StartTime: start, EndTime: end}, &booking.At, nil, nil},
+		{"should_keep_the_booking_when_nothing_was_reported", booking, nil, &booking.At, nil, nil},
+		{"should_keep_the_run_when_nothing_was_booked", nil, &hpcv1alpha1.RunStatus{Attempt: 2, StartTime: start, EndTime: end}, nil, start, end},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := hpcv1alpha1.AttemptRecord{Attempt: 2}
+			setTimes(&rec, c.booking, c.run, now)
+			if !rec.BookedAt.Equal(c.booked) || !rec.StartTime.Equal(c.start) || !rec.StepEndTime.Equal(c.end) {
+				t.Fatalf("got %v, %v, %v; want %v, %v, %v", rec.BookedAt, rec.StartTime, rec.StepEndTime, c.booked, c.start, c.end)
+			}
+		})
+	}
+}

@@ -706,6 +706,15 @@ type AttemptRecord struct {
 	NodeMinutesSaved *int64 `json:"nodeMinutesSaved,omitempty"`
 	// EndTime decides the budget period the spend counts in.
 	EndTime metav1.Time `json:"endTime"`
+	// BookedAt, StartTime and StepEndTime say how long the attempt waited and ran (PRD 2649 AC-120): from its booking
+	// to its start, and from its start to its step's end, as the site reported them. An implausible or unknown time is
+	// absent. StepEndTime does not move when a host's Slurm job outlives its step; EndTime does.
+	// +optional
+	BookedAt *metav1.Time `json:"bookedAt,omitempty"`
+	// +optional
+	StartTime *metav1.Time `json:"startTime,omitempty"`
+	// +optional
+	StepEndTime *metav1.Time `json:"stepEndTime,omitempty"`
 	// HostJobOpen: this attempt was a host whose Slurm job still held the node for guests when its step
 	// ended (D-26). Its settlement is provisional and its booking stays held until the runner reports the
 	// job's own end; the attempt is then settled from the job's start to that end.

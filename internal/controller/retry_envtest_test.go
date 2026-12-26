@@ -6,6 +6,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	gomegatypes "github.com/onsi/gomega/types"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -293,6 +294,99 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		Expect(got.Finalizers).To(ContainElement(hpcv1alpha1.CancelFinalizer))
 	})
 
+	// stop plays a person's Stop up to the point where the runner Jobs of all attempts are gone (envtest has no garbage
+	// collector): the runner cancels the site job and reports nothing (PRD 2649 F-82), so the site must say when it ended.
+	stop := func() *hpcv1alpha1.HPCArgoWorkflowJob {
+		setWorkflow("Failed", started)
+		reconcileJob()
+		for _, name := range runnerJobs() {
+			rj := &batchv1.Job{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: name}, rj)).To(Succeed())
+			Expect(rj.DeletionTimestamp).NotTo(BeNil())
+			controllerutil.RemoveFinalizer(rj, metav1.FinalizerDeleteDependents)
+			Expect(k8sClient.Update(ctx, rj)).To(Succeed())
+		}
+		return reconcileJob()
+	}
+	at := func(minutes int) *metav1.Time {
+		return &metav1.Time{Time: started.Add(time.Duration(minutes) * time.Minute)}
+	}
+	haveTime := func(want *metav1.Time) gomegatypes.GomegaMatcher {
+		return WithTransform(func(got *metav1.Time) string {
+			if got == nil {
+				return "no time"
+			}
+			return got.UTC().Format(time.RFC3339)
+		}, Equal(want.UTC().Format(time.RFC3339)))
+	}
+
+	It("should_settle_a_stop_of_the_reopened_attempt_from_the_sites_times_AC119_AC120", func() {
+		first := started
+		clock := first
+		r.Now = func() time.Time { return clock }
+		newJob(nil)
+		admitted()
+		clock = first.Add(10 * time.Minute)
+		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+			st.Run = &hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "5625801", State: "FAILED", ExitCode: ptr.To(int32(1)),
+				StartTime: &metav1.Time{Time: first.Add(3 * time.Minute)}, EndTime: &metav1.Time{Time: first.Add(9 * time.Minute)}, Terminal: true}
+		})
+		Expect(reconcileJob().Status.Phase).To(Equal(hpcv1alpha1.PhaseFailed))
+		pressRetry() // started is now first + 30 min
+		clock = started
+		ask("pod-2")
+		Expect(admitted().Status.Booking.At.Time).To(BeTemporally("==", started), "a booking of its own")
+
+		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+			st.Run = &hpcv1alpha1.RunStatus{Attempt: 2, SiteJobID: "5625802", State: "RUNNING", StartTime: at(2)}
+		})
+		clock = at(4).Time
+		got := stop()
+		Expect(got.Status.Phase.Terminal()).To(BeFalse(), "not over before the site says so")
+		Expect(got.Status.Booking).NotTo(BeNil())
+		Expect(got.Status.Run.StartTime).To(haveTime(at(2)), "the known start stays")
+		Expect(runnerJobs()).To(ContainElement(runnerjob.CancelName(j.UID, 2, 0)))
+
+		clock = at(6).Time
+		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+			st.Run = &hpcv1alpha1.RunStatus{Attempt: 2, SiteJobID: "5625802", State: "CANCELLED", StartTime: at(2), EndTime: at(5), Terminal: true}
+		})
+		got = reconcileJob()
+		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+		Expect(got.Status.Run.StartTime).To(haveTime(at(2)))
+		Expect(got.Status.Run.EndTime).To(haveTime(at(5)))
+		Expect(*got.Status.SettledNodeMinutes).To(Equal(int64(9)), "6 of the first job and 3 of the second")
+		Expect(got.Status.Attempts).To(HaveLen(2))
+		one, two := got.Status.Attempts[0], got.Status.Attempts[1]
+		Expect(one.BookedAt).To(haveTime(&metav1.Time{Time: first}))
+		Expect(one.StartTime).To(haveTime(&metav1.Time{Time: first.Add(3 * time.Minute)}))
+		Expect(one.StepEndTime).To(haveTime(&metav1.Time{Time: first.Add(9 * time.Minute)}))
+		Expect(two.BookedAt).To(haveTime(at(0)), "the time before the Retry is not queue time")
+		Expect(two.StartTime).To(haveTime(at(2)))
+		Expect(two.StepEndTime).To(haveTime(at(5)))
+	})
+
+	It("should_charge_nothing_and_give_no_start_when_the_reopened_attempt_is_stopped_in_the_queue_AC119", func() {
+		failedJob(1, "", 0)
+		pressRetry()
+		ask("pod-2")
+		admitted()
+		// Stopped before the runner reported: status.run is still attempt 1's.
+		Expect(stop().Status.Phase.Terminal()).To(BeFalse())
+		stopped := metav1.NewTime(time.Now().Truncate(time.Second))
+		setStatus(func(st *hpcv1alpha1.HPCArgoWorkflowJobStatus) {
+			st.Run = &hpcv1alpha1.RunStatus{Attempt: 2, SiteJobID: "5625802", State: "CANCELLED", EndTime: &stopped, Terminal: true}
+		})
+		got := reconcileJob()
+		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+		Expect(got.Status.Attempts).To(HaveLen(2))
+		two := got.Status.Attempts[1]
+		Expect(two.SettledNodeMinutes).To(BeZero())
+		Expect(two.BookedAt).NotTo(BeNil())
+		Expect(two.StartTime).To(BeNil())
+		Expect(two.StepEndTime).To(haveTime(&stopped))
+	})
+
 	It("should_wait_for_the_end_of_an_open_host_job_before_it_opens_the_job_again", func() {
 		newJob(nil)
 		admitted()
@@ -317,6 +411,8 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		got = reconcileJob()
 		Expect(got.Status.Attempt).To(Equal(int32(2)))
 		Expect(got.Status.Attempts[0].SettledNodeMinutes).To(Equal(int64(5)), "no node-minute of the first job is lost")
+		Expect(got.Status.Attempts[0].EndTime.Unix()).To(Equal(jobEnd.Unix()))
+		Expect(got.Status.Attempts[0].StepEndTime).To(haveTime(&stop), "the host job's end is not the step's (F-82)")
 	})
 
 	It("should_start_a_new_site_job_when_the_retried_step_was_stopped_while_it_waited_AC113", func() {

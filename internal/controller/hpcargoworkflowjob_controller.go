@@ -395,6 +395,7 @@ func (r *HPCArgoWorkflowJobReconciler) endAttempt(ctx context.Context, job *hpcv
 		SiteJobID: run.SiteJobID, ExitCode: run.ExitCode, Outcome: reason, Tier: tier,
 		SettledNodeMinutes: used, WallMinutes: st.Wall, EndTime: end, QueueReplaced: run.QueueReplaced,
 		QueueReplacedCount: run.QueueReplacedCount})
+	setTimes(&job.Status.Attempts[len(job.Status.Attempts)-1], booking, run, r.now())
 	job.Status.Booking = nil
 	msg := settledWords(attempt, used)
 	if reason == hpcv1alpha1.ReasonIdle {

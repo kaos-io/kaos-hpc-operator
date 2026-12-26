@@ -39,6 +39,18 @@ func (in *AttemptRecord) DeepCopyInto(out *AttemptRecord) {
 		**out = **in
 	}
 	in.EndTime.DeepCopyInto(&out.EndTime)
+	if in.BookedAt != nil {
+		in, out := &in.BookedAt, &out.BookedAt
+		*out = (*in).DeepCopy()
+	}
+	if in.StartTime != nil {
+		in, out := &in.StartTime, &out.StartTime
+		*out = (*in).DeepCopy()
+	}
+	if in.StepEndTime != nil {
+		in, out := &in.StepEndTime, &out.StepEndTime
+		*out = (*in).DeepCopy()
+	}
 	if in.QueueReplaced != nil {
 		in, out := &in.QueueReplaced, &out.QueueReplaced
 		*out = make([]QueueReplacement, len(*in))

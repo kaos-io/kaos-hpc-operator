@@ -603,6 +603,7 @@ func (r *HPCArgoWorkflowJobReconciler) failAttempt(ctx context.Context, job *hpc
 			rec.SiteJobID, rec.ExitCode = run.SiteJobID, run.ExitCode
 			rec.QueueReplaced, rec.QueueReplacedCount = run.QueueReplaced, run.QueueReplacedCount
 		}
+		setTimes(&rec, b, job.Status.Run, r.now())
 		job.Status.Attempts = append(job.Status.Attempts, rec)
 		observeSettled(site, b.Tier, used, job.Status.Run, &b.At)
 	}

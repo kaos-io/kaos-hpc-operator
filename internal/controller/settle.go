@@ -99,3 +99,20 @@ func settleAttempt(job *hpcv1alpha1.HPCArgoWorkflowJob, now time.Time) settlemen
 	st.Minutes = min(st.Minutes, job.Status.Booking.NodeMinutes)
 	return st
 }
+
+// setTimes notes in an attempt's record when it was booked, and when its job started and its step ended as the site
+// reported them (PRD 2649 AC-120).
+func setTimes(rec *hpcv1alpha1.AttemptRecord, booking *hpcv1alpha1.Booking, run *hpcv1alpha1.RunStatus, now time.Time) {
+	if booking != nil {
+		rec.BookedAt = booking.At.DeepCopy()
+	}
+	if run == nil || !current(run, rec.Attempt) {
+		return
+	}
+	if validSiteTime(run.StartTime, now) {
+		rec.StartTime = run.StartTime.DeepCopy()
+	}
+	if validSiteTime(run.EndTime, now) && (rec.StartTime == nil || !run.EndTime.Time.Before(rec.StartTime.Time)) {
+		rec.StepEndTime = run.EndTime.DeepCopy()
+	}
+}

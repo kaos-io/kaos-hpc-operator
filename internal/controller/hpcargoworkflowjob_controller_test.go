@@ -396,6 +396,7 @@ var _ = Describe("HPCArgoWorkflowJob admission", func() {
 		_, got := reconcileJob(j)
 		Expect(got.Status.Attempt).To(Equal(int32(1)))
 		Expect(got.Status.Site).NotTo(BeNil())
+		bookedAt := got.Status.Booking.At
 		end85(j, 1, 50, "lakefs://outputs-app/ckpt-commit-1")
 
 		res, got := reconcileJob(j)
@@ -408,6 +409,10 @@ var _ = Describe("HPCArgoWorkflowJob admission", func() {
 		Expect(got.Status.Booking).To(BeNil())
 		Expect(got.Status.Attempts).To(HaveLen(1))
 		Expect(got.Status.Attempts[0].Outcome).To(Equal("Continued"))
+		// PRD 2649 AC-120: what this job waited and ran stays known after its booking and its run are gone.
+		Expect(got.Status.Attempts[0].BookedAt).To(HaveValue(Equal(bookedAt)))
+		Expect(got.Status.Attempts[0].StartTime).To(Equal(got.Status.Run.StartTime))
+		Expect(got.Status.Attempts[0].StepEndTime).To(Equal(got.Status.Run.EndTime))
 
 		_, got = reconcileJob(j)
 		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseAdmitted), "the continuation is admitted like a new step")
