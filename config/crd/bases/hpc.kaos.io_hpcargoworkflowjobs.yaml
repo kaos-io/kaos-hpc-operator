@@ -201,8 +201,9 @@ spec:
                 minimum: 1
                 type: integer
               sharing:
-                description: 'Sharing opts the job into node sharing under a scope
-                  (PRD-1609). Absent: no sharing.'
+                description: |-
+                  Sharing opts the job into node sharing under a scope (PRD-1609). Absent: no sharing.
+                  A chosen lane (spec.lane other than auto) also switches sharing off: the step runs alone (PRD 2649 F-83).
                 properties:
                   scope:
                     description: Scope jobs must have in common to share a node.

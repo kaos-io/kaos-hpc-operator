@@ -16,6 +16,7 @@ import (
 
 	hpcv1alpha1 "github.com/kaos-io/kaos-hpc-operator/api/v1alpha1"
 	"github.com/kaos-io/kaos-hpc-operator/internal/lanes"
+	"github.com/kaos-io/kaos-hpc-operator/internal/ledger"
 	"github.com/kaos-io/kaos-hpc-operator/internal/metrics"
 	"github.com/kaos-io/kaos-hpc-operator/internal/runnerjob"
 )
@@ -200,8 +201,10 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 		Expect(env(first, name+"-ml")).To(HaveKeyWithValue("HPC_SHARING", "0"), "no slot manager, so no hold for guests")
 		start, end := metav1.NewTime(time.Now().Add(-5*time.Minute)), metav1.NewTime(time.Now().Add(-time.Minute))
 		zero := int32(0)
+		// A runner made with HPC_SHARING=1 (the old code) ends its step with its site job still open for guests.
 		report(first, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "COMPLETED", ExitCode: &zero,
-			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test"})
+			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test",
+			HostJobOpen: env(first, name+"-ml")["HPC_SHARING"] == "1"})
 		Expect(reconcileOnce(first).Status.Phase).To(Equal(hpcv1alpha1.PhaseSucceeded))
 		second := reconcileOnce(item())
 		Expect([]string{second.Status.Placement.LaneAsked, second.Status.Placement.Lane, second.Status.Placement.LaneReason}).To(Equal([]string{"test", "test", ""}))
@@ -213,7 +216,16 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 		shareSite(name)
 		scope = &hpcv1alpha1.Sharing{Scope: "abcdef12"}
 		host := newJob(ns, 20)
-		Expect(reconcileOnce(host).Status.Placement.QOS).To(Equal("test"))
+		hosted := reconcileOnce(host)
+		Expect(hosted.Status.Placement.QOS).To(Equal("test"))
+		// The host's step ended, its site job is still open for guests: it holds the lane (ledger.OpenHost).
+		start, end := metav1.NewTime(time.Now().Add(-5*time.Minute)), metav1.NewTime(time.Now().Add(-time.Minute))
+		zero := int32(0)
+		report(hosted, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "COMPLETED", ExitCode: &zero,
+			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test", HostJobOpen: true})
+		ended := reconcileOnce(hosted)
+		Expect(ended.Status.Phase).To(Equal(hpcv1alpha1.PhaseSucceeded))
+		Expect(ledger.OpenHost(ended)).To(BeTrue(), "the host's site job is still open")
 		got := reconcileOnce(chosen(ns, 10, "test", hpcv1alpha1.TimeLimitRunForm))
 		p := got.Status.Placement
 		Expect(p.LaneAsked).To(Equal("test"))

@@ -346,6 +346,7 @@ type HPCArgoWorkflowJobSpec struct {
 	// +optional
 	Workflow *WorkflowRef `json:"workflow,omitempty"`
 	// Sharing opts the job into node sharing under a scope (PRD-1609). Absent: no sharing.
+	// A chosen lane (spec.lane other than auto) also switches sharing off: the step runs alone (PRD 2649 F-83).
 	// +optional
 	Sharing *Sharing `json:"sharing,omitempty"`
 	// IdleTimeoutMinutes is the idle watchdog's window (D-72, F-46): when the step's GPU (CPU on a
