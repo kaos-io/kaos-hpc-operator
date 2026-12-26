@@ -737,6 +737,26 @@ def test_cancel_only_should_say_again_that_the_cancel_was_taken_while_the_site_s
     assert rig.kube.run["terminal"] is True and rig.kube.run["endTime"] == "2025-11-05T00:03:20Z", "the site's end wins"
 
 
+@pytest.mark.parametrize("accepted", [True, False])
+def test_cancel_only_should_keep_the_stop_open_while_the_job_is_live_and_later_cancels_fail(rig, accepted):
+    """One cancel was taken, the next ones fail and the job still runs: without a new time the controller gives up.
+    A cancel that was never taken is never noted."""
+    class Failing(Sweepable):
+        def cancel(self, jid):
+            self.cancelled.append(str(jid))
+            return super().cancel(jid) if len(self.cancelled) >= 30 else False
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z"}
+    if accepted:
+        known["cancelAcceptedAt"] = "2025-11-05T00:01:00Z"
+    slurm = Failing({"5001": [acc("RUNNING")]}, active="5001")
+    rig.make(slurm, status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    notes = [p for p in rig.kube.patches() if p[2]["status"]["run"].get("cancelAcceptedAt")]
+    assert 4 <= len(notes) <= 6 if accepted else len(notes) == 1, "only the last cancel was taken in the other case"
+    assert rig.kube.run["endTime"] == "2025-11-05T00:03:20Z", "the site's end wins"
+
+
 def test_cancel_only_should_end_a_job_the_site_forgot_when_its_cancel_was_taken(rig):
     known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z",
              "cancelAcceptedAt": "2025-11-05T00:05:00Z"}

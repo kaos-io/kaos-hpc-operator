@@ -923,6 +923,7 @@ class Runner:
         look_until = self.clock() + (LOST_SUBMIT_S if self.reporter.submit_sent else 0)
         deadline = self.clock() + CANCEL_ONLY_BUDGET_S
         unknown_since, note_next = None, 0
+        taken = prev if run.get('cancelAcceptedAt') else None      # the site job whose cancel the site once took
         while True:
             try:
                 active = self.slurm.find_active()
@@ -937,8 +938,11 @@ class Runner:
                         self.sleep(CANCEL_ONLY_POLL_S)
                         continue
                     return self.report_swept('-', 'NOT_SUBMITTED', None, None)
-                if active is not None and self.slurm.cancel(jid) and self.clock() >= note_next:
-                    # Again while the site shows the job live: the controller must not take it for over.
+                if active is not None and self.slurm.cancel(jid):
+                    taken = jid
+                if active is not None and taken == jid and self.clock() >= note_next:
+                    # Again while the site shows the job live, also when this cancel failed: the controller must not
+                    # take it for over. Not before the site took one: the note says that it did.
                     self.reporter.cancel_accepted(jid)
                     note_next = self.clock() + CANCEL_NOTE_S
                 rec = {}
