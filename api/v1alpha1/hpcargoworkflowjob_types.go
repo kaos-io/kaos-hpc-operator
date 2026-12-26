@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"strings"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -344,6 +346,7 @@ type HPCArgoWorkflowJobSpec struct {
 	// +optional
 	Workflow *WorkflowRef `json:"workflow,omitempty"`
 	// Sharing opts the job into node sharing under a scope (PRD-1609). Absent: no sharing.
+	// A chosen lane (spec.lane other than auto) also switches sharing off: the step runs alone (PRD 2649 F-83).
 	// +optional
 	Sharing *Sharing `json:"sharing,omitempty"`
 	// IdleTimeoutMinutes is the idle watchdog's window (D-72, F-46): when the step's GPU (CPU on a
@@ -998,4 +1001,19 @@ func (j *HPCArgoWorkflowJob) EffectiveWallMinutes() int32 {
 func (j *HPCArgoWorkflowJob) VerifiedResumable() bool {
 	p := j.Status.Placement
 	return p != nil && p.Resumable != nil && p.Resumable.Verified
+}
+
+// AskedLane is the lane the person chose in the run form: empty when it is left to the controller (auto).
+func (j *HPCArgoWorkflowJob) AskedLane() string {
+	if l := j.Spec.Lane; l != "" && !strings.EqualFold(l, LaneAuto) {
+		return l
+	}
+	return ""
+}
+
+// MayShareNode reports whether the job may share a node (PRD-1609) as far as the job alone decides: it opted in
+// with a scope and no lane was chosen for it. A step with a chosen lane runs alone: it takes no guest and is no
+// host, so its node is free the moment its site job ends (PRD 2649 F-83). The site's own switch is checked apart.
+func (j *HPCArgoWorkflowJob) MayShareNode() bool {
+	return j.Spec.Sharing != nil && j.AskedLane() == ""
 }

@@ -236,12 +236,7 @@ func (r *HPCArgoWorkflowJobReconciler) laneFor(ctx context.Context, job *hpcv1al
 }
 
 // askedLane is the lane the person chose in the run form: empty when it is left to the controller (auto).
-func askedLane(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
-	if l := job.Spec.Lane; l != "" && !strings.EqualFold(l, hpcv1alpha1.LaneAuto) {
-		return l
-	}
-	return ""
-}
+func askedLane(job *hpcv1alpha1.HPCArgoWorkflowJob) string { return job.AskedLane() }
 
 // classDefaultLane names the class's own QoS: the lane a step has when it asks for none.
 func classDefaultLane(class hpcv1alpha1.SiteClass) string {

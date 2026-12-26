@@ -16,6 +16,7 @@ import (
 
 	hpcv1alpha1 "github.com/kaos-io/kaos-hpc-operator/api/v1alpha1"
 	"github.com/kaos-io/kaos-hpc-operator/internal/lanes"
+	"github.com/kaos-io/kaos-hpc-operator/internal/ledger"
 	"github.com/kaos-io/kaos-hpc-operator/internal/metrics"
 	"github.com/kaos-io/kaos-hpc-operator/internal/runnerjob"
 )
@@ -26,6 +27,8 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 		r    *HPCArgoWorkflowJobReconciler
 		user string
 		seq  int
+		// scope, when set, is the sharing scope of every job the helpers create below.
+		scope *hpcv1alpha1.Sharing
 	)
 
 	candidates := []lanes.Candidate{
@@ -67,6 +70,7 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 				WallTimeMinutes: wall, Command: []string{"python", "train.py"}, StepName: "train",
 				Env: []hpcv1alpha1.NameValue{{Name: "KAOS_LIB_SUPPORT", Value: "{}"}}},
 		}
+		j.Spec.Sharing = scope
 		withWorkflow(j)
 		Expect(k8sClient.Create(ctx, j)).To(Succeed())
 		return j
@@ -81,6 +85,7 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 				WallTimeMinutes: wall, Command: []string{"python", "train.py"}, StepName: "train", Lane: lane, TimeLimitSource: source,
 				Env: []hpcv1alpha1.NameValue{{Name: "KAOS_LIB_SUPPORT", Value: "{}"}}},
 		}
+		j.Spec.Sharing = scope
 		withWorkflow(j)
 		Expect(k8sClient.Create(ctx, j)).To(Succeed())
 		return j
@@ -113,7 +118,7 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 	}
 
 	BeforeEach(func() {
-		seq = 0
+		seq, scope = 0, nil
 		user = fmt.Sprintf("u%d", time.Now().UnixNano()%1_000_000_000)
 		r = &HPCArgoWorkflowJobReconciler{Client: k8sClient, Scheme: k8sClient.Scheme(), RunnerImage: "kaos/hpc-operator:test",
 			LaneCandidates: candidates}
@@ -175,6 +180,57 @@ var _ = Describe("HPCArgoWorkflowJob lane placement", func() {
 			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test"})
 		Expect(reconcileOnce(first).Status.Phase).To(Equal(hpcv1alpha1.PhaseSucceeded))
 		Expect(reconcileOnce(newJob(ns, 20)).Status.Placement.QOS).To(Equal("test"))
+	})
+
+	// shareSite makes the project's site one that shares nodes, and shared turns a job into a step of a sharing run.
+	shareSite := func(name string) {
+		site := &hpcv1alpha1.HPCSite{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: name + "-ml", Name: "meluxina"}, site)).To(Succeed())
+		site.Spec.Sharing = true
+		Expect(k8sClient.Update(ctx, site)).To(Succeed())
+	}
+
+	It("should_run_every_item_of_a_serial_sweep_on_the_chosen_lane_on_a_sharing_site_F83_AC122", func() {
+		name := user + "-sw"
+		ns := project(name, user)
+		shareSite(name)
+		scope = &hpcv1alpha1.Sharing{Scope: "abcdef12"}
+		item := func() *hpcv1alpha1.HPCArgoWorkflowJob { return chosen(ns, 10, "test", hpcv1alpha1.TimeLimitRunForm) }
+		first := reconcileOnce(item())
+		Expect([]string{first.Status.Placement.LaneAsked, first.Status.Placement.Lane, first.Status.Placement.LaneReason}).To(Equal([]string{"test", "test", ""}))
+		Expect(env(first, name+"-ml")).To(HaveKeyWithValue("HPC_SHARING", "0"), "no slot manager, so no hold for guests")
+		start, end := metav1.NewTime(time.Now().Add(-5*time.Minute)), metav1.NewTime(time.Now().Add(-time.Minute))
+		zero := int32(0)
+		// A runner made with HPC_SHARING=1 (the old code) ends its step with its site job still open for guests.
+		report(first, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "COMPLETED", ExitCode: &zero,
+			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test",
+			HostJobOpen: env(first, name+"-ml")["HPC_SHARING"] == "1"})
+		Expect(reconcileOnce(first).Status.Phase).To(Equal(hpcv1alpha1.PhaseSucceeded))
+		second := reconcileOnce(item())
+		Expect([]string{second.Status.Placement.LaneAsked, second.Status.Placement.Lane, second.Status.Placement.LaneReason}).To(Equal([]string{"test", "test", ""}))
+	})
+
+	It("should_fall_back_to_auto_when_an_open_auto_host_holds_the_chosen_lane_F83_AC109", func() {
+		name := user + "-ho"
+		ns := project(name, user)
+		shareSite(name)
+		scope = &hpcv1alpha1.Sharing{Scope: "abcdef12"}
+		host := newJob(ns, 20)
+		hosted := reconcileOnce(host)
+		Expect(hosted.Status.Placement.QOS).To(Equal("test"))
+		// The host's step ended, its site job is still open for guests: it holds the lane (ledger.OpenHost).
+		start, end := metav1.NewTime(time.Now().Add(-5*time.Minute)), metav1.NewTime(time.Now().Add(-time.Minute))
+		zero := int32(0)
+		report(hosted, hpcv1alpha1.RunStatus{Attempt: 1, SiteJobID: "1", State: "COMPLETED", ExitCode: &zero,
+			StartTime: &start, EndTime: &end, Terminal: true, QOS: "test", HostJobOpen: true})
+		ended := reconcileOnce(hosted)
+		Expect(ended.Status.Phase).To(Equal(hpcv1alpha1.PhaseSucceeded))
+		Expect(ledger.OpenHost(ended)).To(BeTrue(), "the host's site job is still open")
+		got := reconcileOnce(chosen(ns, 10, "test", hpcv1alpha1.TimeLimitRunForm))
+		p := got.Status.Placement
+		Expect(p.LaneAsked).To(Equal("test"))
+		Expect(p.Lane).NotTo(Equal("test"))
+		Expect(p.LaneReason).To(ContainSubstring(`lane "test" is full`))
 	})
 
 	It("should_show_the_class_default_and_free_the_lane_when_the_runner_reports_a_fallback", func() {

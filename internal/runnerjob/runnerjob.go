@@ -235,7 +235,7 @@ func Build(cfg Config, job *hpcv1alpha1.HPCArgoWorkflowJob, site *hpcv1alpha1.HP
 		LabelRunnerJob:                 name,
 	}
 	wall := int64(job.EffectiveWallMinutes())
-	if job.Spec.Sharing != nil && site.Spec.Sharing && !job.VerifiedResumable() {
+	if job.MayShareNode() && site.Spec.Sharing && !job.VerifiedResumable() {
 		// A host's Slurm job may run up to twice its step's limit for guests, and its runner follows it to its
 		// end so the node is settled to what the site charges (D-26). A step verified resumable never hosts.
 		wall *= 2
@@ -332,7 +332,7 @@ func Env(job *hpcv1alpha1.HPCArgoWorkflowJob, site *hpcv1alpha1.HPCSite, attempt
 		wfName, wfUID = spec.Workflow.Name, spec.Workflow.UID
 	}
 	sharing, scope := "0", ""
-	if spec.Sharing != nil && site.Spec.Sharing {
+	if job.MayShareNode() && site.Spec.Sharing {
 		sharing, scope = "1", spec.Sharing.Scope
 	}
 	// What the runner stages: name, repository, commit and, for a dataset another project shares, its owner, of

@@ -66,7 +66,7 @@ const (
 // fits), and its host's job is not padded. The checks mirror runnerjob.Build and the runner's Settings.sharing.
 func shareableClass(job *hpcv1alpha1.HPCArgoWorkflowJob, site *hpcv1alpha1.HPCSite) (hpcv1alpha1.SiteClass, bool) {
 	class, ok := admission.ClassOf(site, job.Spec.Class)
-	if !ok || job.Spec.Sharing == nil || !site.Spec.Sharing || job.Spec.StepName == "" || class.GPUs <= 0 {
+	if !ok || !job.MayShareNode() || !site.Spec.Sharing || job.Spec.StepName == "" || class.GPUs <= 0 {
 		return hpcv1alpha1.SiteClass{}, false
 	}
 	return class, true
@@ -108,7 +108,7 @@ func (r *HPCArgoWorkflowJobReconciler) withShare(ctx context.Context, job *hpcv1
 	site *hpcv1alpha1.HPCSite, pl *hpcv1alpha1.Placement) (*hpcv1alpha1.Placement, error) {
 	class, ok := shareableClass(job, site)
 	// A step whose lane the person chose keeps it: it does not ride on another step's node, and so never loses it.
-	if !ok || askedLane(job) != "" {
+	if !ok {
 		out := *pl
 		out.Share = nil
 		return r.withLane(ctx, job, site, &out)
@@ -220,7 +220,7 @@ func activePeer(j *hpcv1alpha1.HPCArgoWorkflowJob) bool {
 // and class, and active.
 func inShareGroup(o *hpcv1alpha1.HPCArgoWorkflowJob, site *hpcv1alpha1.HPCSite, scope, class string) bool {
 	b := o.Status.Booking
-	return o.Spec.Sharing != nil && o.Spec.Sharing.Scope == scope && o.Spec.Class == class && activePeer(o) &&
+	return o.MayShareNode() && o.Spec.Sharing.Scope == scope && o.Spec.Class == class && activePeer(o) &&
 		b != nil && b.SiteName == site.Name && b.SiteNamespace == site.Namespace
 }
 

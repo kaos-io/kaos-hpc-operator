@@ -635,3 +635,38 @@ func TestShouldAskForAMinimumTimeOnlyForVerifiedProgressOnASiteThatTakesIt(t *te
 		})
 	}
 }
+
+func TestShouldNeverShareTheNodeOfAStepWithAChosenLane(t *testing.T) {
+	// PRD 2649 F-83 (AC-121, AC-122): a step whose lane a person chose takes no guest and is no host, so its runner
+	// does not run the slot manager, carries no scope, and its deadline is not doubled for guests.
+	job, site := fixtures()
+	job.Status.Placement = &hpcv1alpha1.Placement{TimeLimitMinutes: 30, Source: hpcv1alpha1.PlacementDeclared}
+	for _, lane := range []string{"test", "TEST"} {
+		job.Spec.Lane = lane
+		env, err := Env(job, site, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := envOf(t, env)
+		if m["HPC_SHARING"] != "0" || m["HPC_SCOPE"] != "" {
+			t.Errorf("lane %q: sharing %q scope %q, want 0 and none", lane, m["HPC_SHARING"], m["HPC_SCOPE"])
+		}
+		rj, err := Build(Config{Image: "kaos/op:1"}, job, site, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := *rj.Spec.ActiveDeadlineSeconds; got != (30+480+30+stagingAllowanceMinutes)*60 {
+			t.Errorf("lane %q: deadline %d, want the step's own limit", lane, got)
+		}
+	}
+	for _, lane := range []string{"", "auto", "Auto"} {
+		job.Spec.Lane = lane
+		env, _ := Env(job, site, 1)
+		if m := envOf(t, env); m["HPC_SHARING"] != "1" || m["HPC_SCOPE"] != "abcdef12" {
+			t.Errorf("lane %q: sharing %q scope %q, want 1 and the scope", lane, m["HPC_SHARING"], m["HPC_SCOPE"])
+		}
+		if rj, _ := Build(Config{Image: "kaos/op:1"}, job, site, 1); *rj.Spec.ActiveDeadlineSeconds != (2*30+480+30+stagingAllowanceMinutes)*60 {
+			t.Errorf("lane %q: deadline %d, want it doubled for guests", lane, *rj.Spec.ActiveDeadlineSeconds)
+		}
+	}
+}
