@@ -147,6 +147,11 @@ func (r *HPCArgoWorkflowJobReconciler) Reconcile(ctx context.Context, req ctrl.R
 	if job.Status.Phase.Terminal() {
 		r.forget(string(job.UID))
 		r.publishAfterEnd(ctx, &job)
+		if serve {
+			if res, done, err := r.answerRetry(ctx, &job); done || err != nil {
+				return res, err
+			}
+		}
 		return r.finishedPass(ctx, &job)
 	}
 

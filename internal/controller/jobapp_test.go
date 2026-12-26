@@ -98,7 +98,7 @@ func TestAWorkflowThatCannotBeReadNowIsNotARefusalOfTheApp(t *testing.T) {
 		"timeout":   apierrors.NewTimeoutError("slow", 1),
 		"server":    apierrors.NewInternalError(errors.New("boom")),
 		"forbidden": apierrors.NewForbidden(gr, "wf", errors.New("no")),
-		"not found": apierrors.NewNotFound(gr, "wf"), // workflowCancelCause cancels the job for it, before this check
+		"not found": apierrors.NewNotFound(gr, "wf"), // serveGate cancels the job for it, before this check
 	}
 	for name, getErr := range cases {
 		t.Run(name, func(t *testing.T) {

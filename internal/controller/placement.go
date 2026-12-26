@@ -61,9 +61,17 @@ const defaultQOS = "default"
 func usedMinutes(job *hpcv1alpha1.HPCArgoWorkflowJob) int64 {
 	var total int64
 	for _, a := range job.Status.Attempts {
-		total += a.WallMinutes
+		if countsToLimit(job, a) {
+			total += a.WallMinutes
+		}
 	}
 	return total
+}
+
+// countsToLimit: a person's Retry gives the step a fresh time limit (PRD 2649 F-80), so only the attempts after the
+// latest one count. What the earlier ones spent stays in the job's node-minutes.
+func countsToLimit(job *hpcv1alpha1.HPCArgoWorkflowJob, a hpcv1alpha1.AttemptRecord) bool {
+	return job.Status.Retry == nil || a.Attempt >= job.Status.Retry.FromAttempt
 }
 
 // capSpent: the earlier jobs of the step used the whole cap on its total time, so no further job is started.
@@ -126,12 +134,12 @@ func (r *HPCArgoWorkflowJobReconciler) historyOf(ctx context.Context, job *hpcv1
 	return out, nil
 }
 
-// samplesOf returns the run times of the step's earlier jobs: Succeeded, never continued (a
-// continued job's last segment is not the step's run time), with valid site times.
+// samplesOf returns the run times of the step's earlier jobs: Succeeded, never continued, also not by a Retry
+// (a continued job's last segment is not the step's run time), with valid site times.
 func samplesOf(history []*hpcv1alpha1.HPCArgoWorkflowJob, now time.Time) []time.Duration {
 	var out []time.Duration
 	for _, o := range history {
-		if o.Status.Phase != hpcv1alpha1.PhaseSucceeded || o.Status.Continuations > 0 {
+		if o.Status.Phase != hpcv1alpha1.PhaseSucceeded || o.Status.Continuations > 0 || o.Status.Resume != nil {
 			continue
 		}
 		if d, ok := runTime(o.Status.Run, o.Status.Attempt, now); ok {

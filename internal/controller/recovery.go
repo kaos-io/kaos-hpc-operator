@@ -125,7 +125,7 @@ func afterInfrastructureEnd(job *hpcv1alpha1.HPCArgoWorkflowJob, attempt int32, 
 func jobsRun(job *hpcv1alpha1.HPCArgoWorkflowJob) string {
 	n := 0
 	for _, a := range job.Status.Attempts {
-		if a.WallMinutes > 0 {
+		if a.WallMinutes > 0 && countsToLimit(job, a) {
 			n++
 		}
 	}

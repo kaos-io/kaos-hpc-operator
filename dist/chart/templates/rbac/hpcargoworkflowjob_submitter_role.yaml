@@ -1,6 +1,7 @@
 {{- if .Values.rbac.enable }}
 # The pipeline-side follower step (serve mode, PRD-HPC-1461 D-59): it creates the step's
-# HPCArgoWorkflowJob, watches it and, on cancel, may delete it. It has NO status verbs: only the
+# HPCArgoWorkflowJob, watches it, asks with an annotation whether a job that ended is to run again
+# (patch, PRD 2649 F-80; the spec is immutable) and, on cancel, may delete it. It has NO status verbs: only the
 # controller and the runner write status. Bind it (RoleBinding) to the step's service account in
 # each namespace whose workflows may use HPC; nothing else needs it.
 # A pool still in phase-0 mode (the in-pod runner patches status.run) also binds
@@ -21,5 +22,6 @@ rules:
   - delete
   - get
   - list
+  - patch
   - watch
 {{- end -}}

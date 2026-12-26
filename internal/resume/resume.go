@@ -132,7 +132,8 @@ func Advanced(prev, cur Mark) bool {
 }
 
 // Evidence is what one attempt that continued from a checkpoint shows, or nil for an attempt that
-// shows nothing (a first attempt, an infrastructure end without a new checkpoint).
+// shows nothing (a first attempt, an infrastructure end without a new checkpoint, the step's own error before it
+// got past its checkpoint).
 // hasNew: the attempt reported a new checkpoint copy. A continuation that completed is verified
 // without one: the job script deletes a succeeded step's copies, so none is reported, and finishing
 // the run from a restored checkpoint is the strongest proof there is (live job hpc-289baf48: restored
@@ -145,6 +146,8 @@ func Evidence(resumedFrom *hpcv1alpha1.ResumeInfo, end End, hasNew bool, cur Mar
 	case hasNew && Advanced(MarkOfResume(resumedFrom), cur):
 		return &hpcv1alpha1.ResumeEvidence{Verified: true, At: metaTime(now),
 			Reason: "a continuation loaded its checkpoint and got past it"}
+	case end == EndStepError:
+		return nil // the step's own error says nothing about its checkpoints: it may have failed before it saved
 	case hasNew:
 		return &hpcv1alpha1.ResumeEvidence{Verified: false, At: metaTime(now), Reason: hpcv1alpha1.ReasonNoProgress +
 			": the continuation's newest checkpoint is not past the one it started from"}

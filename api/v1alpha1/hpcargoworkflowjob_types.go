@@ -236,6 +236,11 @@ const CancelFinalizer = "hpc.kaos.io/cancel"
 // (not just its cache) before it deletes the runner Job.
 const CancelRequestedAnnotation = "hpc.kaos.io/cancel-requested"
 
+// RetryRequestedAnnotation is set by a follower that re-attached to a job that had already ended without success:
+// it asks the controller whether a person pressed Retry (PRD 2649 F-80). Its value is an id only that follower has;
+// the answer to it is in status.retry. The follower never decides itself, and a job that runs is never asked about.
+const RetryRequestedAnnotation = "hpc.kaos.io/retry-requested"
+
 // ItemAnnotation is set by the follower on the job of one item of a matrix step: the item's index (the step
 // context's matrix.index), in decimal. The items of a matrix step share spec.stepName, so this is what tells
 // their jobs apart for the run page and the run history (PRD 2649 F-54, F-56, F-58). It is absent on a step that
@@ -539,7 +544,8 @@ type RunStatus struct {
 	HostJobEndTime *metav1.Time `json:"hostJobEndTime,omitempty"`
 	// CheckpointRef names the newest verified checkpoint copy the job left on the site's scratch, as
 	// scratch://<tar path>#<sha256> (T-19). It is reported with every recoverable end (exit 85, wall time, node
-	// failure, pre-emption, idle kill). Without it a step is not continued from a checkpoint.
+	// failure, pre-emption, idle kill), and with the step's own error, which only a person's Retry continues from.
+	// Without it a step is not continued from a checkpoint.
 	// +optional
 	CheckpointRef string `json:"checkpointRef,omitempty"`
 	// LogOffset is how far into the site job's output file the runner has printed (bytes), so a
@@ -865,7 +871,7 @@ type HPCArgoWorkflowJobStatus struct {
 	// SettledNodeMinutes is the job's actual spend over all its attempts, set once it ended.
 	// +optional
 	SettledNodeMinutes *int64 `json:"settledNodeMinutes,omitempty"`
-	// Attempt is the current attempt (1 for the first site job; +1 per continuation).
+	// Attempt is the current attempt (1 for the first site job; +1 per continuation, re-run or Retry).
 	// +optional
 	Attempt int32 `json:"attempt,omitempty"`
 	// Continuations so far (exit 85 with a checkpoint), counted apart from failure retries.
@@ -882,9 +888,12 @@ type HPCArgoWorkflowJobStatus struct {
 	// ResumeEvidence is what the latest continuation showed about the step's checkpoints (D-74).
 	// +optional
 	ResumeEvidence *ResumeEvidence `json:"resumeEvidence,omitempty"`
-	// Resume is set for a continuation: the submitter passes it to the new site job.
+	// Resume is set for an attempt that continues from a checkpoint: the submitter passes it to the new site job.
 	// +optional
 	Resume *ResumeInfo `json:"resume,omitempty"`
+	// Retry is what the controller knows about a person's Retry of the run (PRD 2649 F-80).
+	// +optional
+	Retry *RetryStatus `json:"retry,omitempty"`
 	// Attempts are the finished, settled site jobs of this HPCArgoWorkflowJob.
 	// +optional
 	Attempts []AttemptRecord `json:"attempts,omitempty"`
@@ -920,6 +929,40 @@ type HPCArgoWorkflowJobStatus struct {
 	// +listMapKey=type
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// RetryAnswer is the controller's answer to a follower that found its job already ended.
+// +kubebuilder:validation:Enum=reopened;kept
+type RetryAnswer string
+
+const (
+	// RetryReopened: the run was retried since the job ended, so the job was opened again as its next attempt.
+	RetryReopened RetryAnswer = "reopened"
+	// RetryKept: the run was not retried since the job ended (the pod was only replaced), so its end stands. The
+	// step's own error is never repeated automatically (PRD kaos#1911 D-74).
+	RetryKept RetryAnswer = "kept"
+)
+
+// RetryStatus tells a person's Retry from a replaced pod (PRD 2649 F-80). A Retry keeps the Workflow, its uid and the
+// step's pod name, and sets the Workflow's status.startedAt again; a replaced pod leaves it as it was.
+type RetryStatus struct {
+	// WorkflowStartedAt is status.startedAt of the Workflow as last read while the job was not over. Absent on a job
+	// that ended before the field existed.
+	// +optional
+	WorkflowStartedAt *metav1.Time `json:"workflowStartedAt,omitempty"`
+	// FromAttempt is the first attempt after the latest Retry: the step's time limit counts from it. 0: never retried.
+	// +kubebuilder:validation:Minimum=0
+	// +optional
+	FromAttempt int32 `json:"fromAttempt,omitempty"`
+	// Request is the request (RetryRequestedAnnotation) answered last, Answer the answer to it.
+	// +kubebuilder:validation:MaxLength=64
+	// +optional
+	Request string `json:"request,omitempty"`
+	// +optional
+	Answer RetryAnswer `json:"answer,omitempty"`
+	// Message says in words what was answered: which attempt ended how, and what the next one starts from.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // SweepStatus is the pending end of an attempt whose site job is not yet proven over (PRD-HPC-1461 AC-08).

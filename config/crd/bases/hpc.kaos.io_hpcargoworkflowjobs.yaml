@@ -274,7 +274,7 @@ spec:
             properties:
               attempt:
                 description: Attempt is the current attempt (1 for the first site
-                  job; +1 per continuation).
+                  job; +1 per continuation, re-run or Retry).
                 format: int32
                 type: integer
               attempts:
@@ -652,8 +652,8 @@ spec:
                 maxLength: 8192
                 type: string
               resume:
-                description: 'Resume is set for a continuation: the submitter passes
-                  it to the new site job.'
+                description: 'Resume is set for an attempt that continues from a checkpoint:
+                  the submitter passes it to the new site job.'
                 properties:
                   checkpointRef:
                     description: CheckpointRef of the attempt that saved it.
@@ -693,6 +693,39 @@ spec:
                 required:
                 - at
                 - verified
+                type: object
+              retry:
+                description: Retry is what the controller knows about a person's Retry
+                  of the run (PRD 2649 F-80).
+                properties:
+                  answer:
+                    description: RetryAnswer is the controller's answer to a follower
+                      that found its job already ended.
+                    enum:
+                    - reopened
+                    - kept
+                    type: string
+                  fromAttempt:
+                    description: 'FromAttempt is the first attempt after the latest
+                      Retry: the step''s time limit counts from it. 0: never retried.'
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  message:
+                    description: 'Message says in words what was answered: which attempt
+                      ended how, and what the next one starts from.'
+                    type: string
+                  request:
+                    description: Request is the request (RetryRequestedAnnotation)
+                      answered last, Answer the answer to it.
+                    maxLength: 64
+                    type: string
+                  workflowStartedAt:
+                    description: |-
+                      WorkflowStartedAt is status.startedAt of the Workflow as last read while the job was not over. Absent on a job
+                      that ended before the field existed.
+                    format: date-time
+                    type: string
                 type: object
               run:
                 description: Run is the submitter's report of the site job.
@@ -754,7 +787,8 @@ spec:
                     description: |-
                       CheckpointRef names the newest verified checkpoint copy the job left on the site's scratch, as
                       scratch://<tar path>#<sha256> (T-19). It is reported with every recoverable end (exit 85, wall time, node
-                      failure, pre-emption, idle kill). Without it a step is not continued from a checkpoint.
+                      failure, pre-emption, idle kill), and with the step's own error, which only a person's Retry continues from.
+                      Without it a step is not continued from a checkpoint.
                     type: string
                   endTime:
                     format: date-time

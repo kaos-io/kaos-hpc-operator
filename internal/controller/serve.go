@@ -80,9 +80,20 @@ func (r *HPCArgoWorkflowJobReconciler) serveGate(ctx context.Context, job *hpcv1
 	if !job.DeletionTimestamp.IsZero() {
 		cause = "the job was deleted"
 	} else {
-		var err error
-		if cause, err = r.workflowCancelCause(ctx, job); err != nil {
+		wf, err := r.readWorkflow(ctx, job)
+		if err != nil {
 			return ctrl.Result{}, true, fmt.Errorf("reading the owning Workflow: %w", err)
+		}
+		cause = wf.cancelCause
+		if cause == "" && job.Annotations[hpcv1alpha1.CancelRequestedAnnotation] != "" {
+			// A retried Workflow no longer looks ended, but the runner of this attempt is already being stopped: the
+			// cancel is finished first, then the job is opened again (retry.go).
+			cause = "its cancel had begun before the run was retried"
+		}
+		if cause == "" {
+			if err := r.noteWorkflowStart(ctx, job, wf.startedAt); err != nil {
+				return ctrl.Result{}, true, fmt.Errorf("noting the Workflow's start: %w", err)
+			}
 		}
 	}
 	if cause != "" {
@@ -134,36 +145,53 @@ func (r *HPCArgoWorkflowJobReconciler) setFinalizer(ctx context.Context, job *hp
 	return client.IgnoreNotFound(err)
 }
 
-// workflowCancelCause says why the job must be cancelled for its Workflow, or "" when it need not.
-// A Workflow that cannot be read for lack of the Argo API (not installed) is not a reason to cancel.
-func (r *HPCArgoWorkflowJobReconciler) workflowCancelCause(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (string, error) {
+// workflowView is what the controller reads from the Workflow that owns a job.
+type workflowView struct {
+	// found is false when the job names no Workflow, or there is none to read.
+	found bool
+	// cancelCause says why the job must be cancelled for its Workflow, "" when it need not.
+	cancelCause string
+	// startedAt is status.startedAt: set once per start of the run, so again by a Retry (retry.go).
+	startedAt *metav1.Time
+}
+
+// readWorkflow reads the Workflow that owns the job. A Workflow that cannot be read for lack of the Argo API (not
+// installed) is not a reason to cancel.
+func (r *HPCArgoWorkflowJobReconciler) readWorkflow(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (workflowView, error) {
 	ref := job.Spec.Workflow
 	if ref == nil {
-		return "", nil
+		return workflowView{}, nil
 	}
 	wf := &unstructured.Unstructured{}
 	wf.SetGroupVersionKind(workflowGVK)
 	err := r.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: ref.Name}, wf)
 	switch {
 	case apierrors.IsNotFound(err):
-		return "the Workflow " + ref.Name + " was deleted", nil
+		return workflowView{cancelCause: "the Workflow " + ref.Name + " was deleted"}, nil
 	case meta.IsNoMatchError(err):
 		// No Argo API in this cluster (a standalone install, PRD-HPC-1461 AC-41): nothing can end
 		// the Workflow, so it is no reason to cancel and not a reason to fail every reconcile.
-		return "", nil
+		return workflowView{}, nil
 	case err != nil:
-		return "", err
+		return workflowView{}, err
 	case string(wf.GetUID()) != ref.UID:
-		return "the Workflow " + ref.Name + " was deleted and re-created", nil
+		return workflowView{cancelCause: "the Workflow " + ref.Name + " was deleted and re-created"}, nil
+	}
+	view := workflowView{found: true}
+	if raw, _, _ := unstructured.NestedString(wf.Object, "status", "startedAt"); raw != "" {
+		if at, err := time.Parse(time.RFC3339, raw); err == nil {
+			view.startedAt = &metav1.Time{Time: at.Truncate(time.Second)} // the job's status keeps whole seconds
+		}
 	}
 	if shutdown, _, _ := unstructured.NestedString(wf.Object, "spec", "shutdown"); shutdown != "" {
-		return "the Workflow was shut down (" + shutdown + ")", nil
+		view.cancelCause = "the Workflow was shut down (" + shutdown + ")"
+		return view, nil
 	}
 	switch phase, _, _ := unstructured.NestedString(wf.Object, "status", "phase"); phase {
 	case "Succeeded", "Failed", "Error":
-		return "the Workflow ended (" + phase + ") while the step had not", nil
+		view.cancelCause = "the Workflow ended (" + phase + ") while the step had not"
 	}
-	return "", nil
+	return view, nil
 }
 
 // workflowAppLabel is the label of a pipeline's WorkflowTemplate (and so of the Workflows made from it) that names the
@@ -177,7 +205,7 @@ const workflowAppLabel = "platform.kubecore.io/app"
 // refused too: there would be nothing to hold its app against. The refusal is the first result: it is returned only
 // for a real mismatch, a Workflow that names no app, or a job that names no app or no Workflow. The second result is
 // an error when the Workflow cannot be read now (timeout, server error, forbidden, not found): that says
-// nothing about the app, so the caller asks again, as for workflowCancelCause, which cancels a Workflow that is gone.
+// nothing about the app, so the caller asks again, as for readWorkflow, whose caller cancels a Workflow that is gone.
 // A cluster without the Argo API has no Workflow to compare with: the job is not refused for it (a standalone install).
 func (r *HPCArgoWorkflowJobReconciler) checkApp(ctx context.Context, job *hpcv1alpha1.HPCArgoWorkflowJob) (refusal error, err error) {
 	app := job.Spec.App
@@ -191,7 +219,7 @@ func (r *HPCArgoWorkflowJobReconciler) checkApp(ctx context.Context, job *hpcv1a
 	wf := &unstructured.Unstructured{}
 	wf.SetGroupVersionKind(workflowGVK)
 	if err := r.Get(ctx, types.NamespacedName{Namespace: job.Namespace, Name: ref.Name}, wf); meta.IsNoMatchError(err) {
-		return nil, nil // no Argo API in this cluster (a standalone install, AC-41): there is no Workflow to compare with, as in workflowCancelCause
+		return nil, nil // no Argo API in this cluster (a standalone install, AC-41): there is no Workflow to compare with, as in readWorkflow
 	} else if err != nil {
 		return nil, err
 	}
