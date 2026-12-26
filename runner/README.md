@@ -155,6 +155,7 @@ Every step gets a checkpoint folder: `$KAOS_WORK/ckpt` on scratch, `KAOS_CHECKPO
 | one archive + one manifest per copy | `kaos-ckpt/<workflow uid>/<step>/<seq>.tar` + `<seq>.json` (sha256 of every file and of the tar); never a file-by-file mirror |
 | periodic copy | `watch` every N minutes (N = 10x the last copy's time, 5 to 60 min, start 15), only if the folder changed |
 | wall-time copy | SIGUSR2 from the batch shell's USR1 trap, and `final` after exit 85; ignores the guard, replaces the oldest copy |
+| copy after a failure | `final` after any other failure of the step, best effort: it never changes the exit code and stops a minute before the time limit (a person's Retry continues from it, PRD 2649 F-80) |
 | space guard (periodic only) | skip when the copy would take the project over 80 % of its scratch space or file quota, or past the checkpoint budget (`HPC_CKPT_BUDGET_PERCENT` of the HPCSite, default 10 % of the space quota, counting every step's copies); `lfs quota` unreadable = skip; the last copy is kept and the reason goes to the step log and `status.run.checkpoint.skippedReason` |
 | success | the job script deletes the step's copies and scratch |
 | abandoned | `expire` at every job start deletes copies untouched for 7 days unless a queued or running job names `kaos-ckpt-lease=<workflow uid>/<step>` in its comment (the runner puts it in the submit comment; the copier keeps it in every update) |
@@ -162,7 +163,8 @@ Every step gets a checkpoint folder: `$KAOS_WORK/ckpt` on scratch, `KAOS_CHECKPO
 
 After each copy the job comment carries `kaos-ckpt=<tar sha256> kaos-ckpt-path=<tar path> kaos-ckpt-info=<json>`; the
 runner reports them as `status.run.checkpointRef` (`scratch://<path>#<sha256>`) and `status.run.checkpoint` for every
-recoverable end (exit 85, TIMEOUT, NODE_FAIL, PREEMPTED, BOOT_FAIL, REVOKED, idle exit 236). The controller decides.
+end but a success and a cancel. The controller decides: it continues by itself only from a recoverable end (exit 85,
+TIMEOUT, NODE_FAIL, PREEMPTED, BOOT_FAIL, REVOKED, idle exit 236), and from the step's own error only on a person's Retry.
 
 The job comment has ONE writer on the node, `kaos_comment` (`jobscript.COMMENT_HELPER`, exported to the copier and used by
 `fail()`): it reads the live comment (`squeue -o %k`), replaces only the words it sets and any old `errN:` tail, keeps every

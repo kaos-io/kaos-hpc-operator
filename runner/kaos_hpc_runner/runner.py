@@ -1241,15 +1241,17 @@ class Runner:
             # D-72: the job ended a hung step; the controller records Failed/Idle and, in its event, the
             # last lines the step wrote (printed above from the same log).
             fields['lastLog'] = self.logs.tail_text() or None
-        recoverable = (rc in (CHECKPOINT_EXIT, IDLE_EXIT) or any(x in RECOVERABLE for x in st)) \
-            and not any(x in st for x in ('COMPLETED', 'CANCELLED'))
-        if recoverable:
-            # D-75: every end the step did not cause (and the step's own exit 85) is reported with the newest
-            # checkpoint copy, if the job left one. The controller decides: continue from it, re-run, or end.
+        recoverable = rc in (CHECKPOINT_EXIT, IDLE_EXIT) or any(x in RECOVERABLE for x in st)
+        if not any(x in st for x in ('COMPLETED', 'CANCELLED')):
+            # D-75: every end but a success and a cancel is reported with the newest checkpoint copy, if the job
+            # left one. The controller decides: continue from it, re-run, or end. The step's own error always ends
+            # the job; its copy is there for a person's Retry (PRD 2649 F-80).
             ckpt = self.checkpoint_of(job, 4 if rc == CHECKPOINT_EXIT else 1)
             if ckpt:
-                print('the job left a checkpoint copy (%s) - the controller decides whether the step continues'
-                      % (ckpt['info'].get('progressText') or ckpt['sha'][:12]), flush=True)
+                print('the job left a checkpoint copy (%s) - %s'
+                      % (ckpt['info'].get('progressText') or ckpt['sha'][:12],
+                         'the controller decides whether the step continues' if recoverable
+                         else 'a Retry of the run continues from it'), flush=True)
                 fields.update(checkpointRef=checkpoint_uri(ckpt), checkpoint=ckpt['info'])
             elif rc == CHECKPOINT_EXIT:
                 # The comment is all the runner has: the scratch store is out of its reach (the staging key

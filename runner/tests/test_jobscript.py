@@ -626,6 +626,56 @@ def test_a_step_that_fails_keeps_its_copies_for_the_seven_days(tmp_path):
     assert "kaos-ckpt=" in _comments(tmp_path)[-1], "the failure comment carries the copy"
 
 
+# PRD 2649 F-80, AC-114: the folder a failed step leaves is copied for a person's Retry.
+_LAST_COPY = "if [ $rc -ne 0 ] && [ $rc -ne 85 ] && [ $HAVE_CKPT = 1 ]; then"
+
+
+def _last_copy(tmp_path, env, rc):
+    return _bash(tmp_path, _block(_LAST_COPY, "fi") + ['echo "rc=$rc"', "[ $rc -ne 0 ] && fail $rc", "exit 0"], env, rc=rc)
+
+
+@pytest.mark.parametrize("rc", [1, 137, 236])
+def test_a_step_that_fails_has_its_folder_copied_and_keeps_its_exit_code(tmp_path, rc):
+    env = _ckpt_env(tmp_path, KAOS_TIME_LIMIT_S="900")
+    (tmp_path / "work" / "ckpt" / "last.pt").write_bytes(b"weights")
+    r = _last_copy(tmp_path, env, rc)
+    assert r.returncode == rc, r.stdout + r.stderr
+    assert (tmp_path / "scr" / "kaos-ckpt" / "wf1" / "train" / "000001.tar").exists()
+    comment = _comments(tmp_path)[-1]
+    assert "kaos-ckpt-path=kaos-ckpt/wf1/train/000001.tar" in comment and "err%d:" % rc in comment
+
+
+def test_a_last_copy_that_cannot_be_made_does_not_change_the_steps_exit_code(tmp_path):
+    env = _ckpt_env(tmp_path)
+    Path(env["CKPTPY"]).write_text("import sys; sys.exit(1)")
+    r = _last_copy(tmp_path, env, 1)
+    assert r.returncode == 1 and "no last copy was made" in r.stdout
+
+
+def test_no_last_copy_is_started_when_the_time_limit_is_near(tmp_path):
+    env = _ckpt_env(tmp_path, KAOS_TIME_LIMIT_S="30")
+    (tmp_path / "work" / "ckpt" / "last.pt").write_bytes(b"weights")
+    r = _last_copy(tmp_path, env, 1)
+    assert r.returncode == 1 and "no last copy was made" in r.stdout
+    assert not (tmp_path / "scr" / "kaos-ckpt" / "wf1" / "train" / "000001.tar").exists()
+
+
+def test_a_last_copy_that_takes_too_long_is_stopped_before_the_time_limit(tmp_path):
+    env = _ckpt_env(tmp_path, KAOS_TIME_LIMIT_S="62")      # at most 2 s are left for the copy
+    Path(env["CKPTPY"]).write_text("import time; time.sleep(60)")
+    began = time.time()
+    r = _last_copy(tmp_path, env, 1)
+    assert r.returncode == 1 and time.time() - began < 25 and "no last copy was made" in r.stdout
+
+
+@pytest.mark.parametrize("rc", [0, 85])
+def test_the_last_copy_is_only_for_a_failed_step(tmp_path, rc):
+    env = _ckpt_env(tmp_path)
+    (tmp_path / "work" / "ckpt" / "last.pt").write_bytes(b"weights")
+    r = _bash(tmp_path, _block(_LAST_COPY, "fi") + ['echo "rc=$rc"'], env, rc=rc)
+    assert "rc=%d" % rc in r.stdout and not (tmp_path / "scr" / "kaos-ckpt" / "wf1").exists()
+
+
 def test_a_continued_job_restores_the_copy_before_the_step_and_never_starts_from_scratch(tmp_path):
     env = _ckpt_env(tmp_path)
     (tmp_path / "work" / "ckpt" / "last.pt").write_bytes(b"weights")

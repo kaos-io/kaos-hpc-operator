@@ -581,8 +581,15 @@ def batch_lines(scope, scratch):
         # with (even 85: a step that was hung saved no checkpoint). Stage-out and the failure comment
         # below run as for any failed step; the controller records Failed/Idle from exit 236.
         'if [ -f "$IDLE_MARK" ]; then rm -f "$IDLE_MARK"; rc=236; echo "idle watchdog: the step ended as Idle (exit 236)"; fi',
-        # What a hung step left in its folder is copied too, so the continuation does not lose it.
-        'if [ $rc -eq 236 ] && [ $HAVE_CKPT = 1 ]; then python3 $CKPTPY final; fi',
+        # What a failed or hung step left in its folder is copied too: the continuation of a hung step, and a
+        # person's Retry of a failed one (PRD 2649 F-80), start from it. Best effort: it never changes rc, and it
+        # stops a minute before the time limit, because a job the limit kills here would be reported as TIMEOUT and
+        # the step's own error would be repeated without a person asking (PRD kaos#1911 D-74).
+        'if [ $rc -ne 0 ] && [ $rc -ne 85 ] && [ $HAVE_CKPT = 1 ]; then',
+        '  COPY_S=$(( ${KAOS_TIME_LIMIT_S:-86400} - SECONDS - 60 ))',
+        '  { [ $COPY_S -gt 0 ] && timeout -k 10 $COPY_S python3 $CKPTPY final; }'
+        ' || echo "checkpoint: no last copy was made after the step failed; an earlier copy, if any, stays"',
+        'fi',
         # D-44, D-75: 85 = the step saved before the wall time (or was asked to stop). Copy the folder one last
         # time (replaces the oldest copy, never a third); the payload writes the copy into the job comment.
         # Only then may the controller continue the step. The outputs are not final, so nothing else is staged

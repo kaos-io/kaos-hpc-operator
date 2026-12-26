@@ -556,8 +556,21 @@ def test_every_recoverable_end_reports_the_copy_the_job_left(rig, state, rc):
     assert rig.kube.run["checkpointRef"].endswith("#" + CID) and rig.kube.run["checkpoint"]["progressValues"] == [3, 40]
 
 
-@pytest.mark.parametrize("state,rc", [("FAILED", 1), ("OUT_OF_MEMORY", None), ("CANCELLED", 85), ("COMPLETED", 0)])
-def test_the_steps_own_error_a_cancel_or_a_success_is_never_reported_with_a_copy(rig, state, rc):
+@pytest.mark.parametrize("state,rc", [("FAILED", 1), ("OUT_OF_MEMORY", None)])
+def test_the_steps_own_error_is_reported_with_its_copy_for_a_retry(rig, capsys, state, rc):
+    # PRD 2649 F-80, AC-114. The controller never continues it by itself (PRD kaos#1911 D-74).
+    slurm = FakeSlurm({"5001": [acc(state, rc=rc, comment=_ckpt_comment())]})
+    rig.make(slurm)
+    rig.runner.run()
+    assert len(slurm.submitted) == 1, "the runner repeats nothing"
+    assert rig.kube.run["terminal"] is True and rig.kube.run["state"] == state
+    assert rig.kube.run["checkpointRef"].endswith("#" + CID) and rig.kube.run["checkpoint"]["progressValues"] == [3, 40]
+    out = capsys.readouterr().out
+    assert "a Retry of the run continues from it" in out and "the controller decides whether" not in out
+
+
+@pytest.mark.parametrize("state,rc", [("CANCELLED", 85), ("COMPLETED", 0)])
+def test_a_cancel_or_a_success_is_never_reported_with_a_copy(rig, state, rc):
     slurm = FakeSlurm({"5001": [acc(state, rc=rc, comment=_ckpt_comment())]})
     rig.make(slurm)
     rig.runner.run()

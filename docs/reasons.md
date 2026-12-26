@@ -49,6 +49,16 @@ Phases: `Pending` (not judged yet, or the next attempt is about to be judged), `
 | `SiteAccessRefused` | Admitted (as the queue reason), or Failed | The site answers but refuses the platform's sign-in (HTTP 401 or 403). A site in maintenance does this for as long as it lasts: it closes its sessions, so no fresh token is minted and the one in hand expires (live 2026-11-15, almost four hours). An access key the site no longer accepts looks the same and never heals. A runner that has not submitted yet waits for it as long as for a site that does not answer (`--site-outage-max`), then the attempt ends with this reason and nothing was submitted. A job already at the site is not touched: its runner keeps asking and follows it again when the site accepts the sign-in. | Follower while it waits: "queue reason: SiteAccessRefused: the site refuses the platform's sign-in (a site maintenance shows like this); the job is submitted when the site accepts it again". Failed: "SiteAccessRefused: the site refused the platform's sign-in for N min, so nothing was submitted. A site in maintenance does this (see the site's status page) ...". |
 | `RunnerFailed` | Failed | The runner Job ended (its retries used up, or its deadline passed) without a terminal report, so the site job's result is unknown. If a site job may exist, the orphan sweep first has a cancel-only runner stop it and report the site's state, then the attempt is settled. | Message with the runner Job's failure and its last pod message. |
 
+## Retry of a failed run
+
+A person's Retry of a run opens the step's failed job again as its next attempt: a new site job, in the same
+`HPCArgoWorkflowJob`, with a fresh time limit. The node-minutes of all its site jobs are counted together. The new attempt
+continues from the newest checkpoint copy of the step. It starts from the beginning when no copy was saved, the copy is
+older than 7 days, it could not be restored (exit 234), or the step is an item of a sweep. `status.retry` holds the
+answer and the follower's log says it in one line. A follower pod that is replaced repeats nothing: it follows the job
+that runs, or reports the end of the job that ended (`status.retry.answer: kept`). A Retry is told from a replaced pod by
+the Workflow's `status.startedAt`, which only a Retry sets again.
+
 ## Interruptions, checkpoints and continuations
 
 | Reason | Phase | Meaning | What the user sees |
