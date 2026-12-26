@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -123,8 +124,11 @@ func (r *HPCArgoWorkflowJobReconciler) runnerMayHaveSubmitted(ctx context.Contex
 		client.MatchingLabels{runnerjob.LabelJobUID: string(job.UID)}); err != nil {
 		return false, fmt.Errorf("listing the runner Jobs: %w", err)
 	}
+	attempt := strconv.Itoa(int(max(job.Status.Attempt, 1)))
 	for i := range jobs.Items {
-		if jobs.Items[i].Labels[runnerjob.LabelCancelOnly] == "" {
+		// An earlier attempt's Job is still there for a while after a Retry; one that names no attempt may be this one's.
+		l := jobs.Items[i].Labels
+		if l[runnerjob.LabelCancelOnly] == "" && (l[runnerjob.LabelAttempt] == "" || l[runnerjob.LabelAttempt] == attempt) {
 			return true, nil
 		}
 	}

@@ -421,12 +421,15 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		pressRetry()
 		ask("pod-2")
 		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)))
-		// Stopped before attempt 2 is booked. Attempt 1's runner Job is still there, so a cancel-only runner looks for a
-		// site job of attempt 2 and reports that there is none.
-		setWorkflow("Failed", started)
-		reconcileJob()
+		// Stopped before attempt 2 is booked. The runner Job that is still there names no attempt (made before the
+		// upgrade): it may be attempt 2's, so a cancel-only runner looks for a site job and reports that there is none.
 		rj := &batchv1.Job{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Namespace: hpcNS, Name: runnerjob.Name(j.UID, 1)}, rj)).To(Succeed())
+		delete(rj.Labels, runnerjob.LabelAttempt)
+		Expect(k8sClient.Update(ctx, rj)).To(Succeed())
+		setWorkflow("Failed", started)
+		reconcileJob()
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(rj), rj)).To(Succeed())
 		controllerutil.RemoveFinalizer(rj, metav1.FinalizerDeleteDependents)
 		Expect(k8sClient.Update(ctx, rj)).To(Succeed())
 		Expect(reconcileJob().Status.Sweep).NotTo(BeNil())
@@ -447,6 +450,23 @@ var _ = Describe("Retry of a failed HPC step", func() {
 		got = reconcileJob()
 		Expect(got.Status.Attempts).To(HaveLen(2), "an attempt that never ran leaves no record")
 		Expect(*got.Status.SettledNodeMinutes).To(Equal(int64(16)))
+	})
+
+	It("should_cancel_a_reopened_attempt_at_once_when_it_is_stopped_before_its_booking_AC113", func() {
+		failedJob(1, "scratch://a", 40)
+		pressRetry()
+		ask("pod-2")
+		Expect(reconcileJob().Status.Attempt).To(Equal(int32(2)))
+		// Only attempt 1's runner Job is left. Attempt 2 never had one: nobody has to ask the site, which may be down.
+		got := stop()
+		Expect(got.Status.Sweep).To(BeNil())
+		Expect(got.Status.Phase).To(Equal(hpcv1alpha1.PhaseCancelled))
+		Expect(got.Status.Attempts).To(HaveLen(1), "an attempt that never ran leaves no record")
+
+		pressRetry()
+		ask("pod-3")
+		Expect(admitted().Status.Attempt).To(Equal(int32(3)))
+		Expect(runnerJobs()).To(ContainElement(runnerjob.Name(j.UID, 3)))
 	})
 
 	It("should_not_start_a_job_for_a_follower_that_is_gone", func() {
