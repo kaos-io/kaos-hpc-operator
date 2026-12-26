@@ -229,7 +229,8 @@ and there is one version: a stored job reads back without the fields that were r
    step with an input ends `StagingMismatch`.
 
 Cancel (D-04): the finalizer `hpc.kaos.io/cancel` holds the job until its runner Job is deleted
-(Foreground, so the runner's SIGTERM handler cancels the Slurm job). It fires when the job is
+(Foreground, so the runner's SIGTERM handler cancels the Slurm job) and a cancel-only runner has reported the job's
+own end from the site: the attempt is settled from those times. It fires when the job is
 deleted, or its Argo Workflow is deleted, shut down (`spec.shutdown`) or ended while the job had not.
 The Workflow is read as unstructured (no Argo dependency) and polled every `ServeResync` (15 s).
 

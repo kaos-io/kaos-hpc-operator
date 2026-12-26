@@ -691,9 +691,11 @@ class Runner:
     def on_term(self, signum, frame):
         # SIGTERM is either a real cancel (D-04: the controller sets the cancel-requested annotation on
         # the job BEFORE it deletes this runner Job) or a disruption (eviction, drain, node loss).
-        # Real cancel: stop the site job, PENDING or RUNNING, and report it. Anything else, including a
-        # job that cannot be read: leave the site job alone and exit without a terminal report, so the
-        # replacement pod re-attaches by key.
+        # Real cancel: stop the site job, PENDING or RUNNING, and exit without a report. The site has only
+        # taken the cancel: when the job ends, and so what it used, is not known yet. The controller then sweeps:
+        # a cancel-only runner waits for the site's own end and reports its times (PRD 2649 AC-119), and tries the
+        # cancel again if the site did not take it. Anything else, including a job that cannot be read: leave the
+        # site job alone and exit without a terminal report, so the replacement pod re-attaches by key.
         cancel = False
         try:
             cancel = self.reporter.cancel_requested() is True
@@ -704,13 +706,9 @@ class Runner:
                 self.logs.finish()
             except Exception:
                 pass
-            if self.slurm.cancel(self.jid):
-                self.reporter.report(siteJobID=str(self.jid), state='CANCELLED', terminal=True)
-                sys.exit(0)
-            # The site did not take the cancel: CANCELLED would be a lie. No terminal report: the controller
-            # then sweeps (a cancel-only runner keeps trying and reports what the site confirms).
-            print('the site job %s could not be cancelled: leaving the confirmation to the controller\'s sweep'
-                  % self.jid, flush=True)
+            taken = self.slurm.cancel(self.jid)
+            print('the site job %s %s: leaving the confirmation of its end to the controller\'s sweep'
+                  % (self.jid, 'is being cancelled' if taken else 'could not be cancelled'), flush=True)
             sys.exit(143)
         print('SIGTERM without a cancel request: the site job %s is left alone for the next runner'
               % self.jid, flush=True)
@@ -903,7 +901,12 @@ class Runner:
         if mine and run.get('terminal'):
             print('attempt %d already reported its end (%s): nothing to cancel' % (cfg.attempt, run.get('state')), flush=True)
             return 0
-        prev = str(run['siteJobID']) if mine and run.get('siteJobID') else None
+        if not mine:
+            run = {}        # an earlier attempt's report: its job id and its start are not this attempt's
+        self.reporter.restore_replacements(run)     # the one report rewrites every run field: keep what was reported
+        self.reporter.restore_staging(run)
+        self.reporter.gpu_util = run.get('gpuUtilization')
+        prev = str(run['siteJobID']) if run.get('siteJobID') else None
         deadline = self.clock() + CANCEL_ONLY_BUDGET_S
         unknown_since = None
         while True:
@@ -945,9 +948,12 @@ class Runner:
 
     def report_swept(self, jid, state, rc, rec, run):
         """The one terminal report of a cancel-only runner. Times are the site's; a start the dead runner had
-        already reported is kept when the site gives none."""
+        already reported is kept when the site gives none. A site's start that is not before the end is none: Slurm
+        may give a job cancelled in the queue the same time for both."""
         start = site_time(rec, 'start') if rec else None
         end = (site_time(rec, 'end') if rec else None) or time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(self.clock()))
+        if start and start >= end:
+            start = None
         if not start and state != 'NOT_SUBMITTED':
             start = run.get('startTime')
         print('cancel-only: site job', jid, 'is', state, flush=True)

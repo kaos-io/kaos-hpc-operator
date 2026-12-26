@@ -911,13 +911,17 @@ def _term(rig, slurm, cancel, state="PENDING"):
 
 
 @pytest.mark.parametrize("state", ["PENDING", "RUNNING"])
-def test_sigterm_with_a_cancel_request_stops_the_site_job_and_reports_it(rig, state):
+def test_sigterm_with_a_cancel_request_stops_the_site_job_and_leaves_its_end_to_the_sweep(rig, state):
+    """PRD 2649 AC-119: the site has only taken the cancel. A terminal report now would erase the known start and
+    end the controller's check before the site gave the job's times."""
     slurm = FakeSlurm({}, live={"5001": {"job_state": [state]}})
     r = _term(rig, slurm, True)
+    known = {"attempt": 1, "siteJobID": "5001", "state": state, "startTime": "2025-11-05T00:00:00Z"}
+    r.kube.job["status"] = {"run": dict(known)}
     with pytest.raises(SystemExit) as e:
         r.runner.on_term(15, None)
-    assert e.value.code == 0 and slurm.cancelled == ["5001"]
-    assert r.kube.run["state"] == "CANCELLED" and r.kube.run["terminal"] is True
+    assert e.value.code == 143 and slurm.cancelled == ["5001"]
+    assert r.kube.run == known, "no report: the start stays, and nothing says the job is over"
 
 
 def test_sigterm_without_a_cancel_request_leaves_the_site_job_for_the_next_runner(rig):
@@ -944,7 +948,7 @@ def test_a_cancel_check_that_works_on_a_retry_still_cancels(rig):
     r.kube.fail = [500]
     with pytest.raises(SystemExit) as e:
         r.runner.on_term(15, None)
-    assert e.value.code == 0 and slurm.cancelled == ["5001"]
+    assert e.value.code == 143 and slurm.cancelled == ["5001"]
 
 
 def test_sigterm_during_staging_just_exits(rig):

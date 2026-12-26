@@ -625,6 +625,48 @@ def test_cancel_only_should_cancel_the_active_site_job_and_report_what_the_site_
     assert run["attempt"] == 1
 
 
+def test_cancel_only_should_report_the_sites_times_of_a_job_the_stopped_runner_had_cancelled(rig):
+    """PRD 2649 AC-119: the runner cancelled the job and reported nothing; accounting shows it RUNNING a little longer."""
+    known = {"attempt": 1, "siteJobID": "5001", "state": "RUNNING", "startTime": "2025-11-05T00:00:00Z",
+             "queueReplaced": [{"oldSiteJobID": "5000", "newSiteJobID": "5001", "reason": "Replanned"}],
+             "queueReplacedCount": 1, "staged": [{"repo": "data", "commit": "c1", "kind": "first"}],
+             "gpuUtilization": [{"index": 0, "maxPercent": 90}]}
+    slurm = Sweepable({"5001": [acc("RUNNING", end=0), acc("CANCELLED", start=1762300800, end=1762300830)]}, active=None)
+    rig.make(slurm, status={"run": known})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["state"], run["terminal"]) == ("CANCELLED", True)
+    assert (run["startTime"], run["endTime"]) == ("2025-11-05T00:00:00Z", "2025-11-05T00:00:30Z")
+    for kept in ("queueReplaced", "queueReplacedCount", "staged", "gpuUtilization"):
+        assert run[kept] == known[kept], "the report writes every field: %s must not be lost" % kept
+
+
+@pytest.mark.parametrize("start", [1762300830, 1762387200, 0, 4294967294])
+def test_cancel_only_should_give_no_start_for_a_job_cancelled_in_the_queue(rig, start):
+    """Slurm may give such a job its cancel time, an estimate or NO_VAL as start: it never ran and costs nothing."""
+    slurm = Sweepable({"5001": [acc("CANCELLED", start=start, end=1762300830)]}, active=None)
+    rig.make(slurm, status={"run": {"attempt": 1, "siteJobID": "5001", "state": "PENDING"}})
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert run.get("startTime") is None and run["endTime"] == "2025-11-05T00:00:30Z" and run["terminal"] is True
+
+
+def test_cancel_only_should_never_take_the_times_of_an_earlier_attempt(rig):
+    """PRD 2649 F-80, F-82: attempt 2 is stopped before it reported; status.run still holds attempt 1's times."""
+    slurm = Sweepable({}, active="5002")
+    slurm.cancel = lambda jid: slurm.jobs.update({"5002": [acc("CANCELLED", start=0, end=1762301000)]})
+    old = {"attempt": 1, "siteJobID": "5001", "state": "FAILED", "exitCode": 1, "terminal": True,
+           "startTime": "2025-11-05T00:00:00Z", "endTime": "2025-11-05T00:01:00Z", "queueReplacedCount": 2}
+    rig.make(slurm, status={"attempt": 2, "run": old}, KAOS_ATTEMPT="2")
+    _ticking(rig.runner)
+    assert rig.runner.cancel_only() == 0
+    run = rig.kube.run
+    assert (run["attempt"], run["siteJobID"], run["state"]) == (2, "5002", "CANCELLED")
+    assert run.get("startTime") is None and run["endTime"] == "2025-11-05T00:03:20Z" and not run.get("queueReplacedCount")
+
+
 def test_cancel_only_should_report_a_job_that_ended_by_itself_without_cancelling_it(rig):
     slurm = Sweepable({"5001": [acc("COMPLETED")]}, active=None)
     rig.make(slurm, status={"run": {"attempt": 1, "siteJobID": "5001", "state": "RUNNING"}})
